@@ -29,6 +29,10 @@ import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
+import { Route as BalanceIndexRouteImport } from './routes/balance/index'
+import { Route as BalanceLlmRouteImport } from './routes/balance/llm'
+import { Route as NovelaiIndexRouteImport } from './routes/novelai/index'
+import { Route as NovelaiGalleryRouteImport } from './routes/novelai/gallery'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
 import { Route as PricingIndexRouteImport } from './routes/pricing/index'
 import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
@@ -170,6 +174,26 @@ const AuthenticatedSystemSettingsRouteRoute =
 const AboutIndexRoute = AboutIndexRouteImport.update({
   id: '/about/',
   path: '/about/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BalanceIndexRoute = BalanceIndexRouteImport.update({
+  id: '/balance/',
+  path: '/balance/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BalanceLlmRoute = BalanceLlmRouteImport.update({
+  id: '/balance/llm',
+  path: '/balance/llm',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NovelaiIndexRoute = NovelaiIndexRouteImport.update({
+  id: '/novelai/',
+  path: '/novelai/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NovelaiGalleryRoute = NovelaiGalleryRouteImport.update({
+  id: '/novelai/gallery',
+  path: '/novelai/gallery',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OauthProviderRoute = OauthProviderRouteImport.update({
@@ -440,8 +464,12 @@ export interface FileRoutesByFullPath {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
+  '/balance/llm': typeof BalanceLlmRoute
+  '/novelai/gallery': typeof NovelaiGalleryRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/balance/': typeof BalanceIndexRoute
+  '/novelai/': typeof NovelaiIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -502,8 +530,12 @@ export interface FileRoutesByTo {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
+  '/balance/llm': typeof BalanceLlmRoute
+  '/novelai/gallery': typeof NovelaiGalleryRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
+  '/balance': typeof BalanceIndexRoute
+  '/novelai': typeof NovelaiIndexRoute
   '/pricing': typeof PricingIndexRoute
   '/rankings': typeof RankingsIndexRoute
   '/setup': typeof SetupIndexRoute
@@ -568,8 +600,12 @@ export interface FileRoutesById {
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
+  '/balance/llm': typeof BalanceLlmRoute
+  '/novelai/gallery': typeof NovelaiGalleryRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/balance/': typeof BalanceIndexRoute
+  '/novelai/': typeof NovelaiIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -633,8 +669,12 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/chat2link'
+    | '/balance/llm'
+    | '/novelai/gallery'
     | '/oauth/$provider'
     | '/about/'
+    | '/balance/'
+    | '/novelai/'
     | '/pricing/'
     | '/rankings/'
     | '/setup/'
@@ -695,8 +735,12 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/chat2link'
+    | '/balance/llm'
+    | '/novelai/gallery'
     | '/oauth/$provider'
     | '/about'
+    | '/balance'
+    | '/novelai'
     | '/pricing'
     | '/rankings'
     | '/setup'
@@ -760,8 +804,12 @@ export interface FileRouteTypes {
     | '/(errors)/500'
     | '/(errors)/503'
     | '/_authenticated/chat2link'
+    | '/balance/llm'
+    | '/novelai/gallery'
     | '/oauth/$provider'
     | '/about/'
+    | '/balance/'
+    | '/novelai/'
     | '/pricing/'
     | '/rankings/'
     | '/setup/'
@@ -817,8 +865,12 @@ export interface RootRouteChildren {
   errors404Route: typeof errors404Route
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
+  BalanceLlmRoute: typeof BalanceLlmRoute
+  NovelaiGalleryRoute: typeof NovelaiGalleryRoute
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
+  BalanceIndexRoute: typeof BalanceIndexRoute
+  NovelaiIndexRoute: typeof NovelaiIndexRoute
   PricingIndexRoute: typeof PricingIndexRoute
   RankingsIndexRoute: typeof RankingsIndexRoute
   SetupIndexRoute: typeof SetupIndexRoute
@@ -965,6 +1017,34 @@ declare module '@tanstack/react-router' {
       path: '/about'
       fullPath: '/about/'
       preLoaderRoute: typeof AboutIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/balance/': {
+      id: '/balance/'
+      path: '/balance'
+      fullPath: '/balance/'
+      preLoaderRoute: typeof BalanceIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/balance/llm': {
+      id: '/balance/llm'
+      path: '/balance/llm'
+      fullPath: '/balance/llm'
+      preLoaderRoute: typeof BalanceLlmRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/novelai/': {
+      id: '/novelai/'
+      path: '/novelai'
+      fullPath: '/novelai/'
+      preLoaderRoute: typeof NovelaiIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/novelai/gallery': {
+      id: '/novelai/gallery'
+      path: '/novelai/gallery'
+      fullPath: '/novelai/gallery'
+      preLoaderRoute: typeof NovelaiGalleryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/oauth/$provider': {
@@ -1426,8 +1506,12 @@ const rootRouteChildren: RootRouteChildren = {
   errors404Route: errors404Route,
   errors500Route: errors500Route,
   errors503Route: errors503Route,
+  BalanceLlmRoute: BalanceLlmRoute,
+  NovelaiGalleryRoute: NovelaiGalleryRoute,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,
+  BalanceIndexRoute: BalanceIndexRoute,
+  NovelaiIndexRoute: NovelaiIndexRoute,
   PricingIndexRoute: PricingIndexRoute,
   RankingsIndexRoute: RankingsIndexRoute,
   SetupIndexRoute: SetupIndexRoute,

@@ -48,6 +48,12 @@ export const apiKeySchema = z.object({
   allow_ips: z.string().nullish().default(''),
   allow_user_quota_query: z.boolean().optional().default(false),
   is_public_pool: z.boolean().optional(),
+  public_pool_type: z.string().optional(),
+  pool_quota_percent: z.number().optional(),
+  pool_used_quota: z.number().optional(),
+  pool_budget_quota: z.number().optional(),
+  pool_available_quota: z.number().optional(),
+  pool_reserved_quota: z.number().optional(),
   pool_parent_id: z.number().optional(),
   pool_flagged_at: z.number().optional(),
   daily_cap_quota: z.number().optional(),
@@ -101,6 +107,8 @@ export interface ApiKeyFormData {
   allow_ips: string
   allow_user_quota_query: boolean
   is_public_pool: boolean
+  public_pool_type?: 'llm' | 'novelai'
+  pool_quota_percent?: number
   daily_cap_quota?: number
   hourly_cap_quota?: number
   daily_cap_count?: number

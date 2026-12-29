@@ -93,6 +93,7 @@ export type SidebarData = {
 export type TopNavLink = {
   title: string
   href: string
+  icon?: React.ReactNode
   isActive?: boolean
   disabled?: boolean
   requiresAuth?: boolean

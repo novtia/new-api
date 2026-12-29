@@ -1,0 +1,1009 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+import {
+  Check,
+  Columns3,
+  Eye,
+  EyeOff,
+  Heart,
+  LayoutDashboard,
+  Loader2,
+  Lock,
+  MoreHorizontal,
+  Rows3,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Slider } from '@/components/ui/slider'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
+import { cn } from '@/lib/utils'
+
+import { GALLERY_SORT_OPTIONS } from '../constants'
+import {
+  computeBentoMasonryLayout,
+  computeJustifiedRows,
+} from '../lib/bento-layout'
+import { buildArtworkMetaJson, formatAspectRatio } from '../lib/format'
+import type {
+  GalleryArtwork,
+  GalleryCollection,
+  GalleryLayoutMode,
+  GallerySortMode,
+} from '../types'
+
+export interface GalleryCardClickModifiers {
+  ctrlKey: boolean
+  metaKey: boolean
+  shiftKey: boolean
+}
+
+interface GalleryCanvasProps {
+  resetScrollKey?: string
+  scopeTitle: string
+  scopeIsPrivate: boolean
+  artworks: GalleryArtwork[]
+  total: number
+  myGalleries: GalleryCollection[]
+  isLoading: boolean
+  isError: boolean
+  errorMessage?: string
+  hasNextPage?: boolean
+  isFetchingNextPage?: boolean
+  onLoadMore?: () => void
+  layout: GalleryLayoutMode
+  density: number
+  sort: GallerySortMode
+  blurR18: boolean
+  showBadges: boolean
+  followPopup: boolean
+  batchMode: boolean
+  revealedIds: Set<number>
+  selectedIds: Set<number>
+  inspectedId: number | null
+  activeFilterTokens: Array<{ key: string; label: string; onRemove: () => void }>
+  canManageArtwork: (artwork: GalleryArtwork) => boolean
+  onRetry: () => void
+  onResetFilters: () => void
+  onOpenUpload: () => void
+  onLayoutChange: (layout: GalleryLayoutMode) => void
+  onDensityChange: (density: number) => void
+  onSortChange: (sort: GallerySortMode) => void
+  onToggleBlurR18: () => void
+  onToggleBadges: () => void
+  onToggleFollowPopup: () => void
+  onToggleBatchMode: () => void
+  onOpenShortcuts: () => void
+  onContextMenuOpen: () => void
+  onHoverStart: (artwork: GalleryArtwork, rect: DOMRect) => void
+  onHoverEnd: () => void
+  onCardClick: (
+    artwork: GalleryArtwork,
+    rect: DOMRect,
+    modifiers: GalleryCardClickModifiers
+  ) => void
+  onOpenDetail: (artwork: GalleryArtwork) => void
+  onToggleFavorite: (artwork: GalleryArtwork) => void
+  onToggleSelect: (artwork: GalleryArtwork) => void
+  onSelectAll: () => void
+  onClearSelection: () => void
+  onRevealToggle: (artwork: GalleryArtwork) => void
+  onMoveArtwork: (artwork: GalleryArtwork, galleryId: number | null) => void
+  onMoveSelected: (galleryId: number | null) => void
+  onToggleR18: (artwork: GalleryArtwork) => void
+  onDeleteArtwork: (artwork: GalleryArtwork) => void
+  onDeleteSelected: () => void
+  onDownloadArtwork: (artwork: GalleryArtwork) => void
+  onPinShortcut: (artwork: GalleryArtwork, rect: DOMRect) => void
+  onReorder: (srcId: number, dstId: number, before: boolean) => void
+}
+
+export function GalleryCanvas(props: GalleryCanvasProps) {
+  const { t, i18n } = useTranslation()
+  const { copyToClipboard } = useCopyToClipboard()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const thumbRef = useRef<HTMLDivElement | null>(null)
+  const dragStateRef = useRef<{
+    startY: number
+    startScrollY: number
+    maxScroll: number
+    maxThumbTop: number
+  } | null>(null)
+  const [containerWidth, setContainerWidth] = useState(1200)
+  const [scrollbarBox, setScrollbarBox] = useState<{
+    left: number
+    visible: boolean
+    thumbHeight: number
+    thumbTop: number
+  }>({ left: 0, visible: false, thumbHeight: 0, thumbTop: 0 })
+  const [draggingId, setDraggingId] = useState<number | null>(null)
+  const [dragOver, setDragOver] = useState<{
+    id: number
+    before: boolean
+  } | null>(null)
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const update = () => {
+      const next = el.clientWidth
+      if (next > 0) setContainerWidth(next)
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const { hasNextPage, isFetchingNextPage, onLoadMore, resetScrollKey } = props
+
+  // Reset window scroll position when switching galleries/scopes.
+  useEffect(() => {
+    window.scrollTo({ top: 0 })
+  }, [resetScrollKey])
+
+  // Sync the custom scrollbar beside the artwork grid with real window scroll.
+  useEffect(() => {
+    const updateScrollbar = () => {
+      const el = containerRef.current
+      if (!el || window.innerWidth < 768) {
+        setScrollbarBox((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+        return
+      }
+      const doc = document.documentElement
+      const maxScroll = doc.scrollHeight - window.innerHeight
+      if (maxScroll <= 4) {
+        setScrollbarBox((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+        return
+      }
+      const rect = el.getBoundingClientRect()
+      const trackTop = 84
+      const trackBottom = 24
+      const trackH = Math.max(80, window.innerHeight - trackTop - trackBottom)
+      const thumbH = Math.max(36, Math.round(trackH * (window.innerHeight / doc.scrollHeight)))
+      const maxThumbTop = Math.max(0, trackH - thumbH)
+      const ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll))
+      const left = Math.min(window.innerWidth - 14, Math.round(rect.right + 10))
+      setScrollbarBox({
+        left,
+        visible: true,
+        thumbHeight: thumbH,
+        thumbTop: Math.round(ratio * maxThumbTop),
+      })
+    }
+    updateScrollbar()
+    let rafId = 0
+    const schedule = () => {
+      if (rafId) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        updateScrollbar()
+      })
+    }
+    const ro = new ResizeObserver(schedule)
+    if (containerRef.current) ro.observe(containerRef.current)
+    ro.observe(document.documentElement)
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule, { passive: true })
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+    }
+  }, [props.artworks.length, props.layout, props.density, containerWidth])
+
+  // Prefetch the next page once the user has scrolled past 2/3 of the loaded grid.
+  useEffect(() => {
+    if (!hasNextPage || isFetchingNextPage || !onLoadMore) {
+      return
+    }
+    const checkAndLoad = () => {
+      const el = containerRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      if (rect.height <= 0) return
+      const visibleBottomInGrid = window.innerHeight - rect.top
+      if (visibleBottomInGrid >= rect.height * (2 / 3)) {
+        onLoadMore()
+      }
+    }
+    checkAndLoad()
+    let ticking = false
+    const onScroll = () => {
+      if (ticking) return
+      ticking = true
+      window.requestAnimationFrame(() => {
+        ticking = false
+        checkAndLoad()
+      })
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [hasNextPage, isFetchingNextPage, onLoadMore, props.artworks.length])
+
+  const masonryLayout = useMemo(() => {
+    if (props.layout === 'justified') return null
+    return computeBentoMasonryLayout(
+      props.artworks,
+      containerWidth,
+      props.density,
+      props.layout
+    )
+  }, [props.artworks, containerWidth, props.density, props.layout])
+
+  const justifiedLayout = useMemo(() => {
+    if (props.layout !== 'justified') return null
+    return computeJustifiedRows(props.artworks, containerWidth, props.density)
+  }, [props.artworks, containerWidth, props.density, props.layout])
+
+  const renderCard = (
+    art: GalleryArtwork,
+    width: number,
+    height: number,
+    stylePos?: { left: number; top: number }
+  ) => {
+    const isBlurred =
+      art.is_r18 && props.blurR18 && !props.revealedIds.has(art.id)
+    const isInspected = props.inspectedId === art.id
+    const isSelected = props.selectedIds.has(art.id)
+    const isOverBefore = dragOver?.id === art.id && dragOver.before
+    const isOverAfter = dragOver?.id === art.id && !dragOver.before
+    const canManage = props.canManageArtwork(art)
+    const showMultiMenu = props.selectedIds.size > 1 && isSelected
+    const hasDeletableSelected = props.artworks.some(
+      (item) => props.selectedIds.has(item.id) && props.canManageArtwork(item)
+    )
+    const showCheckIndicator = props.batchMode || isSelected
+
+    return (
+      <ContextMenu
+        key={art.id}
+        onOpenChange={(open) => {
+          if (open) props.onContextMenuOpen()
+        }}
+      >
+        <ContextMenuTrigger
+          render={
+            <article
+              data-artwork-id={art.id}
+              tabIndex={0}
+              draggable
+              aria-label={art.is_r18 ? `${art.title} (R18)` : art.title}
+              aria-selected={props.batchMode ? isSelected : undefined}
+              style={{
+                width,
+                height,
+                ...(stylePos ? { left: stylePos.left, top: stylePos.top } : {}),
+              }}
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'touch') return
+                props.onHoverStart(
+                  art,
+                  event.currentTarget.getBoundingClientRect()
+                )
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType === 'touch') return
+                props.onHoverEnd()
+              }}
+              onClick={(event) => {
+                props.onCardClick(
+                  art,
+                  event.currentTarget.getBoundingClientRect(),
+                  {
+                    ctrlKey: event.ctrlKey,
+                    metaKey: event.metaKey,
+                    shiftKey: event.shiftKey,
+                  }
+                )
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  props.onCardClick(
+                    art,
+                    event.currentTarget.getBoundingClientRect(),
+                    {
+                      ctrlKey: event.ctrlKey,
+                      metaKey: event.metaKey,
+                      shiftKey: event.shiftKey,
+                    }
+                  )
+                } else if (event.key === 'p' || event.key === 'P') {
+                  event.preventDefault()
+                  props.onPinShortcut(
+                    art,
+                    event.currentTarget.getBoundingClientRect()
+                  )
+                }
+              }}
+              onDragStart={(event) => {
+                setDraggingId(art.id)
+                event.dataTransfer.effectAllowed = 'move'
+                event.dataTransfer.setData(
+                  'application/x-nai-card-id',
+                  String(art.id)
+                )
+              }}
+              onDragEnd={() => {
+                setDraggingId(null)
+                setDragOver(null)
+              }}
+              onDragOver={(event) => {
+                if (draggingId == null || draggingId === art.id) return
+                event.preventDefault()
+                const rect = event.currentTarget.getBoundingClientRect()
+                const before = event.clientX - rect.left < rect.width / 2
+                setDragOver({ id: art.id, before })
+              }}
+              onDragLeave={() => {
+                if (dragOver?.id === art.id) setDragOver(null)
+              }}
+              onDrop={(event) => {
+                if (draggingId == null || draggingId === art.id) return
+                event.preventDefault()
+                event.stopPropagation()
+                const rect = event.currentTarget.getBoundingClientRect()
+                const before = event.clientX - rect.left < rect.width / 2
+                setDragOver(null)
+                props.onReorder(draggingId, art.id, before)
+              }}
+              className={cn(
+                'group',
+                stylePos
+                  ? 'gal-art-card'
+                  : 'relative shrink-0 cursor-pointer overflow-hidden rounded-[2px] bg-[var(--gal-field)] select-none hover:z-10 hover:ring-1 hover:ring-[var(--gal-card-ring)]',
+                isInspected && 'is-inspected',
+                isSelected && 'is-selected',
+                draggingId === art.id && 'opacity-30',
+                isOverBefore && 'drag-over-before',
+                isOverAfter && 'drag-over-after'
+              )}
+            />
+          }
+        >
+          <img
+            src={art.thumb_url}
+            alt={art.title}
+            loading='lazy'
+            className={cn(
+              'pointer-events-none block size-full object-cover transition-transform duration-300',
+              isBlurred
+                ? 'scale-110 blur-[22px] saturate-[0.86]'
+                : 'group-hover:scale-[1.012]'
+            )}
+          />
+
+          {isBlurred ? (
+            <div className='pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/20 text-white/95'>
+              <strong className='rounded-[2px] bg-black/60 px-2 py-0.5 font-mono text-[11px] tracking-[0.14em] backdrop-blur-sm'>
+                R18
+              </strong>
+              <span className='text-[10.5px] text-white/75 opacity-0 transition-opacity group-hover:opacity-100'>
+                {t('Click to reveal')}
+              </span>
+            </div>
+          ) : null}
+
+          {showCheckIndicator ? (
+            <button
+              type='button'
+              aria-label={isSelected ? t('Deselect') : t('Select')}
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onToggleSelect(art)
+              }}
+              className={cn(
+                'absolute top-2 left-2 z-10 grid size-5 place-items-center rounded-full border backdrop-blur-sm transition-colors',
+                isSelected
+                  ? 'border-[var(--gal-accent)] bg-[var(--gal-accent)] text-[var(--gal-accent-ink)]'
+                  : 'border-white/70 bg-black/40 text-transparent hover:border-white'
+              )}
+            >
+              <Check className='size-3' strokeWidth={2.5} />
+            </button>
+          ) : null}
+
+          {art.effective_visibility === 'private' && !showCheckIndicator ? (
+            <span
+              aria-label={t('Private')}
+              className='pointer-events-none absolute top-2 left-2 grid size-5 place-items-center rounded-full bg-black/50 text-white/85 backdrop-blur-sm'
+            >
+              <Lock className='size-2.5' />
+            </span>
+          ) : null}
+
+          <button
+            type='button'
+            aria-label={art.liked ? t('Remove favorite') : t('Favorite')}
+            onClick={(event) => {
+              event.stopPropagation()
+              props.onToggleFavorite(art)
+            }}
+            className={cn(
+              'absolute top-2 right-2 grid size-[26px] place-items-center rounded-full bg-black/55 text-white/90 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100',
+              art.liked && 'text-[#e56b78] opacity-100'
+            )}
+          >
+            <Heart
+              className='size-3'
+              fill={art.liked ? 'currentColor' : 'none'}
+            />
+          </button>
+
+          {props.showBadges ? (
+            <div className='pointer-events-none absolute inset-x-0 bottom-0 flex justify-between bg-gradient-to-t from-black/75 to-transparent px-2 pt-5 pb-1.5 font-mono text-[10.5px] text-white/90'>
+              <span>
+                {art.is_r18 ? (
+                  <b className='text-[var(--gal-r18)]'>R18 · </b>
+                ) : null}
+                {formatAspectRatio(art.width, art.height)}
+              </span>
+              <span>
+                {art.width}×{art.height}
+              </span>
+            </div>
+          ) : null}
+        </ContextMenuTrigger>
+
+        <ContextMenuContent className='z-[210] w-52'>
+          {showMultiMenu ? (
+            <>
+              <ContextMenuGroup>
+                <ContextMenuLabel>
+                  {t('{{count}} selected', {
+                    count: formatNumber(props.selectedIds.size, locale),
+                  })}
+                </ContextMenuLabel>
+              </ContextMenuGroup>
+              <ContextMenuSeparator />
+              {props.myGalleries.length > 0 ? (
+                <ContextMenuSub>
+                  <ContextMenuSubTrigger>
+                    {t('Move to gallery')}
+                  </ContextMenuSubTrigger>
+                  <ContextMenuSubContent className='z-[211] w-44'>
+                    <ContextMenuItem onClick={() => props.onMoveSelected(null)}>
+                      {t('Uncategorized')}
+                    </ContextMenuItem>
+                    {props.myGalleries.map((gal) => (
+                      <ContextMenuItem
+                        key={gal.id}
+                        onClick={() => props.onMoveSelected(gal.id)}
+                      >
+                        <span className='truncate'>{gal.name}</span>
+                      </ContextMenuItem>
+                    ))}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
+              ) : null}
+              <ContextMenuItem onClick={props.onSelectAll}>
+                {t('Select all')}
+                <ContextMenuShortcut>Ctrl+A</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onClick={props.onClearSelection}>
+                {t('Clear selection')}
+                <ContextMenuShortcut>Esc</ContextMenuShortcut>
+              </ContextMenuItem>
+              {hasDeletableSelected ? (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    variant='destructive'
+                    onClick={props.onDeleteSelected}
+                  >
+                    {t('Remove')}
+                    <ContextMenuShortcut>Del</ContextMenuShortcut>
+                  </ContextMenuItem>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <ContextMenuItem onClick={() => props.onOpenDetail(art)}>
+                {t('View full')}
+                <ContextMenuShortcut>Enter</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem
+                onClick={(event) => {
+                  const cardEl = document.querySelector<HTMLElement>(
+                    `[data-artwork-id="${art.id}"]`
+                  )
+                  const fallbackRect =
+                    event.currentTarget.getBoundingClientRect()
+                  props.onPinShortcut(
+                    art,
+                    cardEl?.getBoundingClientRect() ?? fallbackRect
+                  )
+                }}
+              >
+                {t('Pin popup')}
+                <ContextMenuShortcut>P</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => props.onToggleSelect(art)}>
+                {isSelected ? t('Deselect') : t('Select')}
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => props.onToggleFavorite(art)}>
+                {art.liked ? t('Remove favorite') : t('Favorite')}
+                <ContextMenuShortcut>F</ContextMenuShortcut>
+              </ContextMenuItem>
+              {art.is_r18 && props.blurR18 ? (
+                <ContextMenuItem onClick={() => props.onRevealToggle(art)}>
+                  {isBlurred ? t('Reveal image') : t('Blur R18')}
+                </ContextMenuItem>
+              ) : null}
+              <ContextMenuSeparator />
+              {art.prompt ? (
+                <ContextMenuItem
+                  onClick={() => void copyToClipboard(art.prompt)}
+                >
+                  {t('Copy prompt')}
+                  <ContextMenuShortcut>C</ContextMenuShortcut>
+                </ContextMenuItem>
+              ) : null}
+              <ContextMenuItem
+                onClick={() => void copyToClipboard(buildArtworkMetaJson(art))}
+              >
+                {t('Copy JSON')}
+              </ContextMenuItem>
+              {art.seed ? (
+                <ContextMenuItem
+                  onClick={() => void copyToClipboard(art.seed)}
+                >
+                  {t('Copy seed')}
+                </ContextMenuItem>
+              ) : null}
+              <ContextMenuItem onClick={() => props.onDownloadArtwork(art)}>
+                {t('Download original')}
+                <ContextMenuShortcut>D</ContextMenuShortcut>
+              </ContextMenuItem>
+              {canManage ? (
+                <>
+                  <ContextMenuSeparator />
+                  {props.myGalleries.length > 0 ? (
+                    <ContextMenuSub>
+                      <ContextMenuSubTrigger>
+                        {t('Move to gallery')}
+                      </ContextMenuSubTrigger>
+                      <ContextMenuSubContent className='z-[211] w-44'>
+                        <ContextMenuItem
+                          onClick={() => props.onMoveArtwork(art, null)}
+                        >
+                          {t('Uncategorized')}
+                        </ContextMenuItem>
+                        {props.myGalleries.map((gal) => (
+                          <ContextMenuItem
+                            key={gal.id}
+                            onClick={() => props.onMoveArtwork(art, gal.id)}
+                          >
+                            <span className='truncate'>{gal.name}</span>
+                          </ContextMenuItem>
+                        ))}
+                      </ContextMenuSubContent>
+                    </ContextMenuSub>
+                  ) : null}
+                  <ContextMenuItem onClick={() => props.onToggleR18(art)}>
+                    {art.is_r18 ? t('Mark as all ages') : t('Mark as R18')}
+                    <ContextMenuShortcut>R</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    variant='destructive'
+                    onClick={() => props.onDeleteArtwork(art)}
+                  >
+                    {t('Delete')}
+                    <ContextMenuShortcut>Del</ContextMenuShortcut>
+                  </ContextMenuItem>
+                </>
+              ) : null}
+            </>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+  }
+
+  let bodyContent: React.ReactNode
+  if (props.isLoading) {
+    bodyContent = <LoadingState message={t('Loading gallery...')} />
+  } else if (props.isError) {
+    bodyContent = (
+      <ErrorState
+        description={props.errorMessage}
+        onRetry={props.onRetry}
+      />
+    )
+  } else if (props.artworks.length === 0) {
+    bodyContent = (
+      <EmptyState
+        title={t('No matching artworks')}
+        description={t(
+          'Clear active filters or drag images, folders, ZIP archives, or paste from clipboard to upload.'
+        )}
+        action={
+          <div className='flex gap-2'>
+            <Button variant='outline' size='sm' onClick={props.onResetFilters}>
+              {t('Clear filters')}
+            </Button>
+            <Button size='sm' onClick={props.onOpenUpload}>
+              {t('Upload artwork')}
+            </Button>
+          </div>
+        }
+      />
+    )
+  } else if (props.layout === 'justified' && justifiedLayout) {
+    bodyContent = (
+      <div
+        className='flex w-full flex-col'
+        style={{ gap: justifiedLayout.gap }}
+      >
+        {justifiedLayout.rows.map((row) => (
+          <div
+            key={row.items[0]?.item.id ?? 'empty'}
+            className='flex w-full'
+            style={{ gap: justifiedLayout.gap }}
+          >
+            {row.items.map((entry) =>
+              renderCard(entry.item, entry.width, entry.height)
+            )}
+          </div>
+        ))}
+      </div>
+    )
+  } else if (masonryLayout) {
+    bodyContent = (
+      <div
+        className='relative w-full'
+        style={{ height: masonryLayout.containerHeight }}
+      >
+        {masonryLayout.placed.map((entry) =>
+          renderCard(entry.item, entry.width, entry.height, {
+            left: entry.left,
+            top: entry.top,
+          })
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className='flex flex-col'>
+      <div className='mb-4 flex flex-wrap items-end justify-between gap-4'>
+        <div className='flex min-w-0 flex-wrap items-baseline gap-3'>
+          <h1 className='text-[19px] leading-tight font-semibold tracking-tight text-[var(--gal-ink)]'>
+            {props.scopeTitle}
+          </h1>
+          <span className='font-mono text-xs text-[var(--gal-muted)]'>
+            {t('{{count}} items', { count: formatNumber(props.total, locale) })}
+            {props.scopeIsPrivate ? ` · ${t('Private')}` : ''}
+          </span>
+          {props.activeFilterTokens.length > 0 ? (
+            <div className='flex flex-wrap items-center gap-2.5'>
+              {props.activeFilterTokens.map((tok) => (
+                <span
+                  key={tok.key}
+                  className='inline-flex items-center gap-1 border-b border-[var(--gal-accent-dim)] pb-0.5 text-[11.5px] text-[var(--gal-accent)]'
+                >
+                  {tok.label}
+                  <button
+                    type='button'
+                    onClick={tok.onRemove}
+                    className='text-[var(--gal-muted)] hover:text-[var(--gal-ink)]'
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        <div className='flex flex-wrap items-center gap-2.5 text-xs text-[var(--gal-muted)]'>
+          <div
+            role='group'
+            aria-label={t('Layout mode')}
+            className='inline-flex items-center gap-0.5 rounded-lg border border-[var(--gal-line)] bg-[var(--gal-pop)]/70 p-0.5'
+          >
+            {(
+              [
+                { value: 'smart', label: t('Bento'), icon: LayoutDashboard },
+                { value: 'justified', label: t('Justified'), icon: Rows3 },
+                { value: 'masonry', label: t('Masonry'), icon: Columns3 },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon
+              const active = props.layout === opt.value
+              return (
+                <Button
+                  key={opt.value}
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  aria-label={opt.label}
+                  title={opt.label}
+                  aria-pressed={active}
+                  onClick={() => props.onLayoutChange(opt.value)}
+                  className={cn(
+                    'size-7 rounded-md text-[var(--gal-muted)] hover:bg-[var(--gal-hover)] hover:text-[var(--gal-ink)]',
+                    active &&
+                      'bg-[var(--gal-active)] text-[var(--gal-ink)] hover:bg-[var(--gal-active)]'
+                  )}
+                >
+                  <Icon className='size-3.5' />
+                </Button>
+              )
+            })}
+          </div>
+
+          <Button
+            type='button'
+            variant='ghost'
+            size='icon'
+            aria-label={t('Blur R18')}
+            title={t('Blur R18')}
+            aria-pressed={props.blurR18}
+            onClick={props.onToggleBlurR18}
+            className={cn(
+              'size-8 rounded-lg border border-[var(--gal-line)] bg-[var(--gal-pop)]/70 text-[var(--gal-muted)] hover:bg-[var(--gal-hover)] hover:text-[var(--gal-ink)]',
+              props.blurR18 &&
+                'border-[var(--gal-r18)]/40 bg-[var(--gal-r18-soft)] text-[var(--gal-r18)] hover:bg-[var(--gal-r18-soft)] hover:text-[var(--gal-r18)]'
+            )}
+          >
+            {props.blurR18 ? (
+              <EyeOff className='size-3.5' />
+            ) : (
+              <Eye className='size-3.5' />
+            )}
+          </Button>
+
+          <span className='h-3.5 w-px bg-[var(--gal-line-strong)]' aria-hidden='true' />
+
+          <Select
+            value={props.sort}
+            onValueChange={(val) => {
+              if (val) props.onSortChange(val as GallerySortMode)
+            }}
+          >
+            <SelectTrigger className='h-7 w-auto min-w-[116px] border-0 bg-transparent px-1 text-xs text-[var(--gal-ink-2)] shadow-none focus-visible:ring-0'>
+              <SelectValue>
+                {t(
+                  GALLERY_SORT_OPTIONS.find((opt) => opt.value === props.sort)
+                    ?.labelKey ?? props.sort
+                )}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {GALLERY_SORT_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {t(opt.labelKey)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <div className='w-16 max-sm:hidden' title={t('Column density')}>
+            <Slider
+              min={3}
+              max={6}
+              step={1}
+              value={[props.density]}
+              onValueChange={(vals) => {
+                const next = Array.isArray(vals) ? vals[0] : vals
+                if (typeof next === 'number') props.onDensityChange(next)
+              }}
+            />
+          </div>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  className='size-7 text-[var(--gal-muted)] hover:bg-[var(--gal-hover)] hover:text-[var(--gal-ink)]'
+                  aria-label={t('More display options')}
+                />
+              }
+            >
+              <MoreHorizontal className='size-4' />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align='end' className='w-48'>
+              <DropdownMenuItem onClick={props.onToggleBadges}>
+                <span className='flex-1'>{t('Always show resolution')}</span>
+                <span
+                  className={cn(
+                    'size-1.5 rounded-full bg-[var(--gal-line-strong)]',
+                    props.showBadges && 'bg-[var(--gal-accent)]'
+                  )}
+                />
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={props.onToggleFollowPopup}>
+                <span className='flex-1'>{t('Attach popup to image')}</span>
+                <span
+                  className={cn(
+                    'size-1.5 rounded-full bg-[var(--gal-line-strong)]',
+                    props.followPopup && 'bg-[var(--gal-accent)]'
+                  )}
+                />
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={props.onToggleBatchMode}>
+                <span className='flex-1'>{t('Batch select')}</span>
+                <span
+                  className={cn(
+                    'size-1.5 rounded-full bg-[var(--gal-line-strong)]',
+                    props.batchMode && 'bg-[var(--gal-accent)]'
+                  )}
+                />
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={props.onOpenShortcuts}>
+                <span className='flex-1'>{t('Keyboard shortcuts')}</span>
+                <span className='font-mono text-[11px] text-muted-foreground'>
+                  ?
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      <div ref={containerRef} className='w-full'>
+        {bodyContent}
+      </div>
+
+      {props.isFetchingNextPage ? (
+        <div
+          role='status'
+          aria-live='polite'
+          className='flex items-center justify-center gap-2 py-8 text-xs text-[var(--gal-muted)]'
+        >
+          <Loader2 className='size-3.5 animate-spin' aria-hidden='true' />
+          <span>{t('Loading more artworks...')}</span>
+        </div>
+      ) : null}
+
+      {!props.isLoading &&
+      !props.isError &&
+      !props.hasNextPage &&
+      props.artworks.length > 0 ? (
+        <div className='py-8 text-center font-mono text-[11px] text-[var(--gal-muted)]'>
+          {t('All {{count}} artworks loaded', {
+            count: formatNumber(props.total || props.artworks.length, locale),
+          })}
+        </div>
+      ) : null}
+
+      {scrollbarBox.visible ? (
+        <div
+          ref={trackRef}
+          aria-hidden='true'
+          className='gal-side-scrollbar fixed top-[84px] bottom-6 z-30 w-2.5 cursor-pointer'
+          style={{ left: scrollbarBox.left }}
+          onPointerDown={(event) => {
+            if (event.target === thumbRef.current) return
+            const track = trackRef.current
+            if (!track) return
+            const rect = track.getBoundingClientRect()
+            const maxScroll = Math.max(
+              0,
+              document.documentElement.scrollHeight - window.innerHeight
+            )
+            const clickRatio = Math.min(
+              1,
+              Math.max(0, (event.clientY - rect.top) / Math.max(1, rect.height))
+            )
+            window.scrollTo({ top: clickRatio * maxScroll })
+          }}
+        >
+          <div
+            ref={thumbRef}
+            className='gal-side-scrollbar-thumb w-full cursor-grab rounded-full active:cursor-grabbing'
+            style={{
+              height: scrollbarBox.thumbHeight,
+              transform: `translate3d(0, ${scrollbarBox.thumbTop}px, 0)`,
+            }}
+            onPointerDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              const track = trackRef.current
+              if (!track) return
+              const trackH = track.getBoundingClientRect().height
+              const maxThumbTop = Math.max(1, trackH - scrollbarBox.thumbHeight)
+              const maxScroll = Math.max(
+                0,
+                document.documentElement.scrollHeight - window.innerHeight
+              )
+              dragStateRef.current = {
+                startY: event.clientY,
+                startScrollY: window.scrollY,
+                maxScroll,
+                maxThumbTop,
+              }
+              event.currentTarget.setPointerCapture(event.pointerId)
+            }}
+            onPointerMove={(event) => {
+              const drag = dragStateRef.current
+              if (!drag) return
+              const dy = event.clientY - drag.startY
+              const nextScrollY = Math.min(
+                drag.maxScroll,
+                Math.max(
+                  0,
+                  drag.startScrollY + (dy / drag.maxThumbTop) * drag.maxScroll
+                )
+              )
+              window.scrollTo({ top: nextScrollY })
+            }}
+            onPointerUp={(event) => {
+              if (!dragStateRef.current) return
+              dragStateRef.current = null
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId)
+              }
+            }}
+            onPointerCancel={() => {
+              dragStateRef.current = null
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  )
+}

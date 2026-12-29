@@ -52,6 +52,13 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetClose,
   SheetContent,
@@ -64,8 +71,18 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
+import { toIntlLocale } from '@/i18n/languages'
 import { getUserModels, getUserGroups } from '@/lib/api'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import {
+  formatQuotaWithCurrency,
+  getCurrencyDisplay,
+  getCurrencyLabel,
+} from '@/lib/currency'
+import {
+  formatNovelAIPercent,
+  isNovelAIGroup,
+  parseQuotaFromDollars,
+} from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -106,7 +123,8 @@ export function ApiKeysMutateDrawer({
   onOpenChange,
   currentRow,
 }: ApiKeyMutateDrawerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
   const { triggerRefresh } = useApiKeys()
@@ -363,13 +381,53 @@ export function ApiKeysMutateDrawer({
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
-  const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
-  const quotaPlaceholder = tokensOnly
-    ? t('Enter quota in tokens')
-    : t('Enter quota in {{currency}}', { currency: currencyLabel })
+  const isNovelAI = isNovelAIGroup(selectedGroup)
+  let quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
+  let quotaPlaceholder = t('Enter quota in {{currency}}', {
+    currency: currencyLabel,
+  })
+  let quotaDescription = t('Enter the quota amount in {{currency}}', {
+    currency: currencyLabel,
+  })
+  if (isNovelAI) {
+    quotaLabel = t('Quota')
+    quotaPlaceholder = t('Enter quota limit')
+    quotaDescription = t(
+      'NovelAI keys show quota as a percentage; public keys do not consume points.'
+    )
+  } else if (tokensOnly) {
+    quotaPlaceholder = t('Enter quota in tokens')
+    quotaDescription = t('Enter the quota amount in tokens')
+  }
   const autoGroupsMode = form.watch('auto_groups_mode')
   const unlimitedQuota = form.watch('unlimited_quota')
   const isPublicPool = form.watch('is_public_pool')
+  const poolQuotaPercent = form.watch('pool_quota_percent') ?? 0
+  const remainQuotaDollars = form.watch('remain_quota_dollars') ?? 0
+  const currentUsedQuota = isUpdate ? (apiKeyData?.data?.used_quota ?? 0) : 0
+  const currentPoolUsedQuota = isUpdate
+    ? (apiKeyData?.data?.pool_used_quota ?? 0)
+    : 0
+  const previewRemainQuota = unlimitedQuota
+    ? 0
+    : Math.max(0, parseQuotaFromDollars(remainQuotaDollars || 0))
+  const previewTotalQuota = previewRemainQuota + Math.max(0, currentUsedQuota)
+  const formatPreviewQuota = (quota: number) =>
+    isNovelAI
+      ? formatNovelAIPercent(quota, previewTotalQuota, locale)
+      : formatQuotaWithCurrency(quota)
+  const previewBounded = poolQuotaPercent > 0 && poolQuotaPercent < 100
+  const previewBudgetQuota = previewBounded
+    ? Math.floor((previewTotalQuota * poolQuotaPercent) / 100)
+    : previewTotalQuota
+  const previewReservedQuota = Math.max(
+    0,
+    previewTotalQuota - previewBudgetQuota
+  )
+  const previewPoolAvailableQuota = Math.min(
+    Math.max(0, previewBudgetQuota - Math.max(0, currentPoolUsedQuota)),
+    previewRemainQuota
+  )
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -632,13 +690,7 @@ export function ApiKeysMutateDrawer({
                           }
                         />
                       </FormControl>
-                      <FormDescription>
-                        {tokensOnly
-                          ? t('Enter the quota amount in tokens')
-                          : t('Enter the quota amount in {{currency}}', {
-                              currency: currencyLabel,
-                            })}
-                      </FormDescription>
+                      <FormDescription>{quotaDescription}</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -670,6 +722,107 @@ export function ApiKeysMutateDrawer({
 
               {isPublicPool && (
                 <>
+                  <FormField
+                    control={form.control}
+                    name='public_pool_type'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Public key type')}</FormLabel>
+                        <Select
+                          value={field.value}
+                          onValueChange={(value) => {
+                            if (value === 'llm' || value === 'novelai') {
+                              field.onChange(value)
+                            }
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger className='w-full'>
+                              <SelectValue />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value='llm'>{t('LLM')}</SelectItem>
+                            <SelectItem value='novelai'>
+                              {t('NovelAI')}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FormDescription>
+                          {t(
+                            'Choose which public page shares this key: /balance/llm or /balance/novelai.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='pool_quota_percent'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Public quota share (%)')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={0}
+                            max={100}
+                            step={1}
+                            placeholder='100'
+                            value={field.value ?? 0}
+                            onChange={(e) => {
+                              const parsed = Number.parseInt(e.target.value, 10)
+                              const clamped = Number.isNaN(parsed)
+                                ? 0
+                                : Math.min(100, Math.max(0, parsed))
+                              field.onChange(clamped)
+                            }}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Percentage of total quota (remaining + used) allocated to the public pool; the rest stays reserved and unused by visitors. 0 or 100 shares the full key. Raising total quota updates the allocation automatically.'
+                          )}
+                        </FormDescription>
+                        {!unlimitedQuota && (
+                          <div className='bg-muted/40 text-muted-foreground mt-1 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-xs'>
+                            <span>
+                              {t('Total quota')}:{' '}
+                              <span className='text-foreground font-medium'>
+                                {formatPreviewQuota(previewTotalQuota)}
+                              </span>
+                            </span>
+                            <span>
+                              {t('Public allocation')}:{' '}
+                              <span className='text-foreground font-medium'>
+                                {formatPreviewQuota(previewBudgetQuota)}
+                              </span>
+                            </span>
+                            <span>
+                              {t('Public used')}:{' '}
+                              <span className='text-foreground font-medium'>
+                                {formatPreviewQuota(currentPoolUsedQuota)}
+                              </span>
+                            </span>
+                            <span>
+                              {t('Public available')}:{' '}
+                              <span className='text-foreground font-medium'>
+                                {formatPreviewQuota(previewPoolAvailableQuota)}
+                              </span>
+                            </span>
+                            <span className='col-span-2'>
+                              {t('Reserved (not for public)')}:{' '}
+                              <span className='text-foreground font-medium'>
+                                {formatPreviewQuota(previewReservedQuota)}
+                              </span>
+                            </span>
+                          </div>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                   <FormField
                     control={form.control}
                     name='pool_daily_cap_dollars'

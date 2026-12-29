@@ -50,6 +50,7 @@ var (
 const (
 	pkErrDisabled        = "disabled"
 	pkErrNoPool          = "no_pool"
+	pkErrInvalidType     = "invalid_type"
 	pkErrRateLimited     = "rate_limited"
 	pkErrStateInvalid    = "state_invalid"
 	pkErrDenied          = "denied"
@@ -132,11 +133,15 @@ func (s *oneTimeStore[T]) take(token string) (T, bool) {
 }
 
 type publicKeyState struct {
-	ip string
+	ip        string
+	poolType  string
+	purpose   string
+	nonceHash string
 }
 
 type publicKeyTicket struct {
 	key         string
+	poolType    string
 	discordName string
 	existing    bool
 	dailyCap    int // 该访客 Key 的每日上限（额度单位）
@@ -197,12 +202,19 @@ func BalanceUnlock(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"unlocked_until": until.Unix()}})
 }
 
-func publicKeyAvailable() (clientID string, errCode string) {
+func poolRedirectPath(poolType string) string {
+	if model.NormalizePublicPoolType(poolType) == model.PublicPoolTypeNovelAI {
+		return "/balance/novelai"
+	}
+	return "/balance/llm"
+}
+
+func publicKeyAvailable(poolType string) (clientID string, errCode string) {
 	id, secret := poolDiscordClient()
 	if id == "" || secret == "" {
 		return "", pkErrDisabled
 	}
-	if _, err := model.PickPublicPool(); err != nil {
+	if _, err := model.PickPublicPoolByType(poolType); err != nil {
 		return "", pkErrNoPool
 	}
 	return id, ""
@@ -212,18 +224,25 @@ func quotaToUSD(q int) float64 {
 	return float64(q) / common.QuotaPerUnit
 }
 
-// GetPublicKeyConfig 返回 /balance 页面渲染领取区块所需的公开配置。
+// GetPublicKeyConfig 返回 /balance/llm 与 /novelai 页面渲染领取区块所需的公开配置。
 func GetPublicKeyConfig(c *gin.Context) {
-	_, errCode := publicKeyAvailable()
+	poolType, ok := model.ParsePublicPoolType(c.Query("type"))
+	if !ok {
+		publicKeyFail(c, pkErrInvalidType)
+		return
+	}
+	_, errCode := publicKeyAvailable(poolType)
 	dailyCap := model.PublicPoolDailyCapQuota()
-	var dailyCount, dailyImages int
-	if pool, err := model.PickPublicPool(); err == nil {
+	var dailyCount, dailyImages, poolAvailable int
+	if pool, err := model.PickPublicPoolByType(poolType); err == nil {
 		dailyCap, _ = model.EffectivePoolCaps(pool)
 		dailyCount, dailyImages = model.EffectivePoolCountCaps(pool)
+		poolAvailable = model.PublicPoolAvailableQuota(pool)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
+			"pool_type":          poolType,
 			"available":          errCode == "",
 			"reason":             errCode,
 			"turnstile_enabled":  common.TurnstileCheckEnabled,
@@ -231,6 +250,7 @@ func GetPublicKeyConfig(c *gin.Context) {
 			"daily_cap_usd":      quotaToUSD(dailyCap),
 			"daily_cap_count":    dailyCount,
 			"daily_cap_images":   dailyImages,
+			"pool_available_usd": quotaToUSD(poolAvailable),
 		},
 	})
 }
@@ -242,12 +262,17 @@ func PublicKeyDiscordStart(c *gin.Context) {
 		publicKeyFail(c, pkErrRateLimited)
 		return
 	}
-	clientID, errCode := publicKeyAvailable()
+	poolType, ok := model.ParsePublicPoolType(c.Query("type"))
+	if !ok {
+		publicKeyFail(c, pkErrInvalidType)
+		return
+	}
+	clientID, errCode := publicKeyAvailable(poolType)
 	if errCode != "" {
 		publicKeyFail(c, errCode)
 		return
 	}
-	state, ok := publicKeyStates.put(publicKeyState{ip: ip})
+	state, ok := publicKeyStates.put(publicKeyState{ip: ip, poolType: poolType})
 	if !ok {
 		publicKeyFail(c, pkErrBusy)
 		return
@@ -269,51 +294,104 @@ func publicKeyFail(c *gin.Context, code string) {
 	c.JSON(http.StatusOK, gin.H{"success": false, "message": code, "code": code})
 }
 
-// PublicKeyDiscordCallback 处理 Discord 回调，并把结果以 URL 片段形式带回 /balance。
+// PublicKeyDiscordCallback 处理 Discord 回调，并把结果以 URL 片段形式带回对应公益页。
 func PublicKeyDiscordCallback(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 
 	ip := publicKeyClientIP(c)
 	if !publicKeyLimiter.Request("pk-cb:"+ip, 20, 600) {
-		publicKeyRedirect(c, "error", pkErrRateLimited)
+		publicKeyRedirect(c, model.PublicPoolTypeLLM, "error", pkErrRateLimited)
 		return
 	}
 	if c.Query("error") != "" {
-		publicKeyStates.take(c.Query("state"))
-		publicKeyRedirect(c, "error", pkErrDenied)
+		state, _ := publicKeyStates.take(c.Query("state"))
+		if state.purpose == galleryOAuthPurpose {
+			clearGalleryOAuthNonceCookie(c)
+			c.Redirect(http.StatusFound, "/novelai/gallery#auth_error="+pkErrDenied)
+			return
+		}
+		publicKeyRedirect(c, state.poolType, "error", pkErrDenied)
 		return
 	}
 	state, ok := publicKeyStates.take(c.Query("state"))
 	if !ok {
-		publicKeyRedirect(c, "error", pkErrStateInvalid)
+		publicKeyRedirect(c, model.PublicPoolTypeLLM, "error", pkErrStateInvalid)
 		return
 	}
-	_ = state
+	if state.purpose == galleryOAuthPurpose {
+		finishGalleryDiscordCallback(c, state, ip)
+		return
+	}
+	poolType := model.NormalizePublicPoolType(state.poolType)
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 	defer cancel()
-	ticket, errCode := processDiscordClaim(ctx, c.Query("code"), poolRedirectURI(c), ip)
+	ticket, errCode := processDiscordClaim(ctx, c.Query("code"), poolRedirectURI(c), ip, poolType)
 	if errCode != "" {
-		publicKeyRedirect(c, "error", errCode)
+		publicKeyRedirect(c, poolType, "error", errCode)
 		return
 	}
 	token, ok := publicKeyTickets.put(ticket)
 	if !ok {
-		publicKeyRedirect(c, "error", pkErrBusy)
+		publicKeyRedirect(c, poolType, "error", pkErrBusy)
 		return
 	}
-	publicKeyRedirect(c, "ticket", token)
+	publicKeyRedirect(c, poolType, "ticket", token)
 }
 
-func publicKeyRedirect(c *gin.Context, name, value string) {
-	c.Redirect(http.StatusFound, "/balance#"+name+"="+url.QueryEscape(value))
+func publicKeyRedirect(c *gin.Context, poolType, name, value string) {
+	c.Redirect(http.StatusFound, poolRedirectPath(poolType)+"#"+name+"="+url.QueryEscape(value))
 }
 
 type discordIdentity struct {
 	ID       string `json:"id"`
 	Username string `json:"username"`
 	Global   string `json:"global_name"`
+	Avatar   string `json:"avatar"`
+}
+
+func (u discordIdentity) safeAvatarHash() string {
+	return sanitizeDiscordAvatarHash(u.Avatar)
+}
+
+func sanitizeDiscordAvatarHash(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 128 {
+		return ""
+	}
+	for i := range len(raw) {
+		ch := raw[i]
+		isValid := (ch >= 'a' && ch <= 'z') ||
+			(ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '_'
+		if !isValid {
+			return ""
+		}
+	}
+	return raw
+}
+
+func isNumericDiscordID(raw string) bool {
+	if raw == "" || len(raw) > 32 {
+		return false
+	}
+	for i := range len(raw) {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// DiscordAvatarURL builds a validated Discord CDN avatar URL or returns "" when unavailable.
+func DiscordAvatarURL(discordID, avatarHash string) string {
+	cleanHash := sanitizeDiscordAvatarHash(avatarHash)
+	if !isNumericDiscordID(discordID) || cleanHash == "" {
+		return ""
+	}
+	return "https://cdn.discordapp.com/avatars/" + discordID + "/" + cleanHash + ".png?size=64"
 }
 
 func (u discordIdentity) displayName() string {
@@ -396,15 +474,16 @@ func discordSnowflakeTime(id string) (time.Time, bool) {
 	return time.UnixMilli(ms), true
 }
 
-// processDiscordClaim 完成 Discord 身份校验并创建或找回访客 Key。
-// 返回票据内容；失败时返回错误码。
-func processDiscordClaim(ctx context.Context, code, redirectURI, ip string) (publicKeyTicket, string) {
-	var zero publicKeyTicket
+// verifyDiscordCommunityMember exchanges an OAuth code and enforces the same
+// account-age and odysseia guild-membership checks shared by public pools and the gallery.
+func verifyDiscordCommunityMember(ctx context.Context, code, redirectURI string) (discordIdentity, string) {
+	var zero discordIdentity
 	if code == "" {
 		return zero, pkErrDiscord
 	}
-	if _, errCode := publicKeyAvailable(); errCode != "" {
-		return zero, errCode
+	clientID, secret := poolDiscordClient()
+	if clientID == "" || secret == "" {
+		return zero, pkErrDisabled
 	}
 
 	accessToken, err := discordExchangeCode(ctx, code, redirectURI)
@@ -454,14 +533,33 @@ func processDiscordClaim(ctx context.Context, code, redirectURI, ip string) (pub
 		}
 	}
 
-	return claimPublicKey(user, ip)
+	return user, ""
 }
 
-// claimPublicKey 为已通过校验的 Discord 账号创建或找回访客 Key。
-func claimPublicKey(user discordIdentity, ip string) (publicKeyTicket, string) {
+// processDiscordClaim 完成 Discord 身份校验并创建或找回指定池类型的访客 Key。
+// 返回票据内容；失败时返回错误码。
+func processDiscordClaim(ctx context.Context, code, redirectURI, ip, poolType string) (publicKeyTicket, string) {
 	var zero publicKeyTicket
+	poolType = model.NormalizePublicPoolType(poolType)
+	if code == "" {
+		return zero, pkErrDiscord
+	}
+	if _, errCode := publicKeyAvailable(poolType); errCode != "" {
+		return zero, errCode
+	}
+	user, errCode := verifyDiscordCommunityMember(ctx, code, redirectURI)
+	if errCode != "" {
+		return zero, errCode
+	}
+	return claimPublicKey(user, ip, poolType)
+}
 
-	if existing, err := model.GetPublicKeyClaimByDiscordID(user.ID); err == nil {
+// claimPublicKey 为已通过校验的 Discord 账号在指定公益池创建或找回访客 Key。
+func claimPublicKey(user discordIdentity, ip, poolType string) (publicKeyTicket, string) {
+	var zero publicKeyTicket
+	poolType = model.NormalizePublicPoolType(poolType)
+
+	if existing, err := model.GetPublicKeyClaimByDiscordIDAndType(user.ID, poolType); err == nil {
 		return ticketForExistingClaim(existing, user)
 	}
 
@@ -478,7 +576,7 @@ func claimPublicKey(user discordIdentity, ip string) (publicKeyTicket, string) {
 		return zero, pkErrBusy
 	}
 
-	pool, err := model.PickPublicPool()
+	pool, err := model.PickPublicPoolByType(poolType)
 	if err != nil {
 		return zero, pkErrNoPool
 	}
@@ -486,11 +584,11 @@ func claimPublicKey(user discordIdentity, ip string) (publicKeyTicket, string) {
 	if err != nil {
 		return zero, pkErrInternal
 	}
-	claim := &model.PublicKeyClaim{DiscordId: user.ID, DiscordName: user.displayName(), ClientIp: ip}
+	claim := &model.PublicKeyClaim{DiscordId: user.ID, PoolType: poolType, DiscordName: user.displayName(), ClientIp: ip}
 	child, err := model.CreatePublicKeyClaim(pool, claim, key)
 	if errors.Is(err, model.ErrPublicKeyAlreadyClaimed) {
 		// 并发领取：另一个请求已经成功，直接返回它创建的 Key。
-		if existing, getErr := model.GetPublicKeyClaimByDiscordID(user.ID); getErr == nil {
+		if existing, getErr := model.GetPublicKeyClaimByDiscordIDAndType(user.ID, poolType); getErr == nil {
 			return ticketForExistingClaim(existing, user)
 		}
 		return zero, pkErrInternal
@@ -499,8 +597,8 @@ func claimPublicKey(user discordIdentity, ip string) (publicKeyTicket, string) {
 		common.SysError("public key: failed to create claim: " + err.Error())
 		return zero, pkErrInternal
 	}
-	common.SysLog(fmt.Sprintf("public key: discord %s claimed token %d from pool %d (ip %s)", user.ID, child.Id, pool.Id, ip))
-	return publicKeyTicket{key: "sk-" + child.GetFullKey(), discordName: claim.DiscordName, dailyCap: child.DailyCapQuota, dailyCount: child.DailyCapCount, dailyImages: child.DailyCapImages}, ""
+	common.SysLog(fmt.Sprintf("public key: discord %s claimed %s token %d from pool %d (ip %s)", user.ID, poolType, child.Id, pool.Id, ip))
+	return publicKeyTicket{key: "sk-" + child.GetFullKey(), poolType: poolType, discordName: claim.DiscordName, dailyCap: child.DailyCapQuota, dailyCount: child.DailyCapCount, dailyImages: child.DailyCapImages}, ""
 }
 
 func ticketForExistingClaim(existing *model.PublicKeyClaim, user discordIdentity) (publicKeyTicket, string) {
@@ -511,7 +609,7 @@ func ticketForExistingClaim(existing *model.PublicKeyClaim, user discordIdentity
 	if err != nil {
 		return publicKeyTicket{}, pkErrInternal
 	}
-	return publicKeyTicket{key: "sk-" + token.GetFullKey(), discordName: existing.DiscordName, existing: true, dailyCap: token.DailyCapQuota, dailyCount: token.DailyCapCount, dailyImages: token.DailyCapImages}, ""
+	return publicKeyTicket{key: "sk-" + token.GetFullKey(), poolType: model.NormalizePublicPoolType(existing.PoolType), discordName: existing.DiscordName, existing: true, dailyCap: token.DailyCapQuota, dailyCount: token.DailyCapCount, dailyImages: token.DailyCapImages}, ""
 }
 
 // PublicKeyRedeem 用一次性票据换取 Key。
@@ -538,6 +636,7 @@ func PublicKeyRedeem(c *gin.Context) {
 		"success": true,
 		"data": gin.H{
 			"key":              ticket.key,
+			"pool_type":        model.NormalizePublicPoolType(ticket.poolType),
 			"discord_name":     ticket.discordName,
 			"existing":         ticket.existing,
 			"daily_cap_usd":    quotaToUSD(ticket.dailyCap),

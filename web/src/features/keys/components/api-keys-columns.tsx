@@ -111,7 +111,11 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
             <span className='font-medium'>{row.getValue('name')}</span>
             {row.original.is_public_pool && (
               <StatusBadge
-                label={t('Public')}
+                label={
+                  row.original.public_pool_type === 'novelai'
+                    ? `${t('Public')} · ${t('NovelAI')}`
+                    : `${t('Public')} · ${t('LLM')}`
+                }
                 variant='success'
                 copyable={false}
               />

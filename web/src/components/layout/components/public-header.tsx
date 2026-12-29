@@ -49,6 +49,7 @@ export interface PublicHeaderProps {
   navLinks?: TopNavLink[]
   mobileLinks?: TopNavLink[]
   navContent?: React.ReactNode
+  scrolledCenterContent?: React.ReactNode
   showThemeSwitch?: boolean
   showLanguageSwitcher?: boolean
   logo?: React.ReactNode
@@ -59,12 +60,14 @@ export interface PublicHeaderProps {
   showNavigation?: boolean
   showAuthButtons?: boolean
   showNotifications?: boolean
+  showVersionBadge?: boolean
   className?: string
 }
 
 export function PublicHeader(props: PublicHeaderProps) {
   const {
-    navLinks = defaultTopNavLinks,
+    navLinks,
+    scrolledCenterContent,
     showThemeSwitch = true,
     showLanguageSwitcher = true,
     logo: customLogo,
@@ -72,6 +75,7 @@ export function PublicHeader(props: PublicHeaderProps) {
     homeUrl = '/',
     showAuthButtons = true,
     showNotifications = true,
+    showVersionBadge = true,
   } = props
 
   const { t } = useTranslation()
@@ -97,7 +101,9 @@ export function PublicHeader(props: PublicHeaderProps) {
   const user = auth.user
   const isAuthenticated = !!user
   const displaySiteName = customSiteName || systemName
-  const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
+  let links = defaultTopNavLinks
+  if (dynamicLinks.length > 0) links = dynamicLinks
+  if (navLinks) links = navLinks
 
   let logoContent: ReactNode = (
     <HeaderLogo
@@ -203,61 +209,98 @@ export function PublicHeader(props: PublicHeaderProps) {
         <div
           className={cn(
             'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-            scrolled ? 'max-w-[52rem] px-3 pt-3' : 'max-w-7xl px-4 pt-0 md:px-6'
+            scrolled
+              ? cn(
+                  'px-3 pt-3',
+                  scrolledCenterContent ? 'max-w-[62rem]' : 'max-w-[52rem]'
+                )
+              : 'max-w-7xl px-4 pt-0 md:px-6'
           )}
         >
           <nav
             className={cn(
-              'flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+              'gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+              scrolled && scrolledCenterContent
+                ? 'grid grid-cols-[auto_1fr_auto] items-center lg:grid-cols-[1fr_auto_1fr]'
+                : 'flex items-center justify-between',
               scrolled
                 ? 'bg-background/60 ring-border/50 h-12 rounded-2xl pr-1.5 pl-4 shadow-[0_2px_16px_-6px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.02)] ring-[0.5px] backdrop-blur-2xl dark:shadow-[0_2px_16px_-6px_rgba(0,0,0,0.4)]'
                 : 'h-16 px-2'
             )}
           >
             {/* Logo */}
-            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36'>
+            <div
+              className={cn(
+                '@container/system-brand flex min-w-0 items-center gap-1',
+                scrolled && scrolledCenterContent
+                  ? 'shrink-0 justify-self-start'
+                  : 'flex-1 lg:min-w-36'
+              )}
+            >
               <Link
                 to={homeUrl}
-                className='group flex min-w-0 items-center gap-2.5'
+                className='group flex min-w-0 items-center gap-2.5 select-none caret-transparent'
               >
                 <div className='flex size-7 shrink-0 items-center justify-center transition-all duration-300 group-hover:scale-105'>
                   {logoContent}
                 </div>
                 <span
-                  className='max-w-48 truncate text-sm font-semibold tracking-tight'
+                  className='max-w-48 truncate text-sm font-semibold tracking-tight whitespace-nowrap'
                   title={displaySiteName}
                 >
-                  {loading ? (
+                  {loading && !customSiteName ? (
                     <Skeleton className='h-4 w-16' />
                   ) : (
                     displaySiteName
                   )}
                 </span>
               </Link>
-              <SystemUpdateAction presentation='version' />
+              {showVersionBadge ? <SystemUpdateAction presentation='version' /> : null}
             </div>
 
+            {scrolled && scrolledCenterContent ? (
+              <div className='hidden w-[clamp(240px,30vw,340px)] min-w-0 items-center justify-center justify-self-center md:flex'>
+                {scrolledCenterContent}
+              </div>
+            ) : null}
+
             {/* Desktop nav */}
-            <div className='hidden min-w-0 items-center gap-0.5 lg:flex'>
+            <div
+              className={cn(
+                'hidden min-w-0 items-center gap-0.5 lg:flex',
+                scrolled && scrolledCenterContent && 'justify-self-end'
+              )}
+            >
               {links.map((link) => {
                 const isActive = pathname === link.href
+                const showIconOnly = Boolean(scrolled && link.icon)
+                let linkToneClass = 'text-muted-foreground hover:text-foreground'
+                if (isActive) {
+                  linkToneClass = showIconOnly
+                    ? 'bg-foreground/10 text-foreground'
+                    : 'text-foreground'
+                }
                 if (link.external) {
                   return (
                     <a
                       key={`${link.title}:${link.href}`}
                       href={link.href}
                       title={t(link.title)}
+                      aria-label={t(link.title)}
                       target='_blank'
                       rel='noopener noreferrer'
                       aria-disabled={link.disabled}
                       tabIndex={link.disabled ? -1 : undefined}
                       onClick={(event) => handleNavLinkClick(event, link)}
                       className={cn(
-                        'text-muted-foreground hover:text-foreground min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
+                        'text-muted-foreground hover:text-foreground min-w-0 truncate rounded-lg text-sm font-medium transition-colors duration-200',
+                        showIconOnly
+                          ? 'grid size-8 place-items-center hover:bg-muted/60'
+                          : 'px-3 py-1.5',
                         link.disabled && 'pointer-events-none opacity-50'
                       )}
                     >
-                      {t(link.title)}
+                      {showIconOnly ? link.icon : t(link.title)}
                     </a>
                   )
                 }
@@ -266,17 +309,19 @@ export function PublicHeader(props: PublicHeaderProps) {
                     key={`${link.title}:${link.href}`}
                     to={link.href}
                     title={t(link.title)}
+                    aria-label={t(link.title)}
                     disabled={link.disabled}
                     onClick={(event) => handleNavLinkClick(event, link)}
                     className={cn(
-                      'min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
-                      isActive
-                        ? 'text-foreground'
-                        : 'text-muted-foreground hover:text-foreground',
+                      'min-w-0 truncate rounded-lg text-sm font-medium transition-colors duration-200',
+                      showIconOnly
+                        ? 'grid size-8 place-items-center hover:bg-muted/60'
+                        : 'px-3 py-1.5',
+                      linkToneClass,
                       link.disabled && 'pointer-events-none opacity-50'
                     )}
                   >
-                    {t(link.title)}
+                    {showIconOnly ? link.icon : t(link.title)}
                   </Link>
                 )
               })}

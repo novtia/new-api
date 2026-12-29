@@ -68,7 +68,7 @@ func Path2RelayMode(path string) int {
 		relayMode = RelayModeModerations
 	} else if strings.HasPrefix(path, "/v1/images/generations") {
 		relayMode = RelayModeImagesGenerations
-	} else if strings.HasPrefix(path, "/ai/generate-image") {
+	} else if strings.HasPrefix(path, "/ai/generate-image") || strings.HasPrefix(path, "/ai/upscale") || strings.HasPrefix(path, "/ai/encode-vibe") {
 		relayMode = RelayModeImagesGenerations
 	} else if strings.HasPrefix(path, "/v1/images/edits") {
 		relayMode = RelayModeImagesEdits

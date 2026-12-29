@@ -3,12 +3,79 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
+
+const (
+	PublicPoolTypeLLM     = "llm"
+	PublicPoolTypeNovelAI = "novelai"
+)
+
+// ParsePublicPoolType strictly validates a pool type supplied by an API caller.
+// Empty input defaults to "llm" for backward compatibility.
+func ParsePublicPoolType(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", PublicPoolTypeLLM:
+		return PublicPoolTypeLLM, true
+	case PublicPoolTypeNovelAI:
+		return PublicPoolTypeNovelAI, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizePublicPoolType maps stored values to a canonical pool type.
+func NormalizePublicPoolType(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), PublicPoolTypeNovelAI) {
+		return PublicPoolTypeNovelAI
+	}
+	return PublicPoolTypeLLM
+}
+
+// PublicPoolBudgetQuota returns the dynamic quota allocated to the public pool
+// when PoolQuotaPercent is in [1, 99]. Zero or 100 means the whole key is shared
+// (bounded=false). Because budget is derived from RemainQuota + UsedQuota, raising
+// the key's total quota updates the public pool allowance automatically.
+func PublicPoolBudgetQuota(pool *Token) (budget int, bounded bool) {
+	if pool == nil || pool.UnlimitedQuota || pool.PoolQuotaPercent <= 0 || pool.PoolQuotaPercent >= 100 {
+		return 0, false
+	}
+	total := decimal.NewFromInt(int64(max(pool.RemainQuota, 0))).
+		Add(decimal.NewFromInt(int64(max(pool.UsedQuota, 0))))
+	budgetDec := total.
+		Mul(decimal.NewFromInt(int64(pool.PoolQuotaPercent))).
+		Div(decimal.NewFromInt(100)).
+		Floor()
+	q, err := common.WalletQuotaFromDecimalStrict(budgetDec)
+	if err != nil {
+		common.SysError(fmt.Sprintf("public pool: budget conversion overflow for token %d: %v", pool.Id, err))
+		return min(max(pool.RemainQuota, 0), common.MaxWalletQuota), true
+	}
+	return q, true
+}
+
+// PublicPoolAvailableQuota returns how much quota visitors may currently spend
+// from this public pool key, never exceeding RemainQuota or the allocated share.
+func PublicPoolAvailableQuota(pool *Token) int {
+	if pool == nil || !poolParentUsable(pool) {
+		return 0
+	}
+	if pool.UnlimitedQuota {
+		return common.MaxWalletQuota
+	}
+	budget, bounded := PublicPoolBudgetQuota(pool)
+	if !bounded {
+		return max(pool.RemainQuota, 0)
+	}
+	poolLeft := max(budget-max(pool.PoolUsedQuota, 0), 0)
+	return min(poolLeft, max(pool.RemainQuota, 0))
+}
 
 // 公益池（public pool）
 //
@@ -162,8 +229,13 @@ func poolParentUsable(p *Token) bool {
 	if p.ExpiredTime != -1 && p.ExpiredTime < common.GetTimestamp() {
 		return false
 	}
-	if !p.UnlimitedQuota && p.RemainQuota <= 0 {
-		return false
+	if !p.UnlimitedQuota {
+		if p.RemainQuota <= 0 {
+			return false
+		}
+		if budget, bounded := PublicPoolBudgetQuota(p); bounded && budget <= max(p.PoolUsedQuota, 0) {
+			return false
+		}
 	}
 	return true
 }
@@ -359,6 +431,56 @@ func RefundPoolChildUsage(tokenID, requests, images int) {
 	}
 }
 
+// reservePoolParentQuota atomically deducts quota from the public pool parent
+// while enforcing PoolQuotaPercent (when in [1, 99]) so the unallocated share
+// remains strictly reserved for non-public use.
+func reservePoolParentQuota(parent *Token, quota int) (bool, error) {
+	if _, bounded := PublicPoolBudgetQuota(parent); !bounded {
+		ok, err := TryReserveTokenQuota(parent.Id, parent.Key, quota, parent.UnlimitedQuota)
+		if err == nil && ok {
+			if incErr := DB.Model(&Token{}).Where("id = ?", parent.Id).
+				Update("pool_used_quota", gorm.Expr("pool_used_quota + ?", quota)).Error; incErr != nil {
+				common.SysError(fmt.Sprintf("public pool: failed to increment pool_used_quota for parent %d: %v", parent.Id, incErr))
+			}
+		}
+		return ok, err
+	}
+
+	if cacheErr := invalidateTokenCacheForMutation(parent.Key); cacheErr != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before pool reserve: %s", cacheErr.Error()))
+	}
+
+	reserved := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var locked Token
+		if err := lockForUpdate(tx).Where("id = ?", parent.Id).Take(&locked).Error; err != nil {
+			return err
+		}
+		if !poolParentUsable(&locked) {
+			return nil
+		}
+		budget, bounded := PublicPoolBudgetQuota(&locked)
+		if bounded && budget-max(locked.PoolUsedQuota, 0) < quota {
+			return nil
+		}
+		if !locked.UnlimitedQuota && locked.RemainQuota < quota {
+			return nil
+		}
+		res := tx.Model(&Token{}).Where("id = ?", locked.Id).Updates(map[string]any{
+			"remain_quota":    gorm.Expr("remain_quota - ?", quota),
+			"used_quota":      gorm.Expr("used_quota + ?", quota),
+			"pool_used_quota": gorm.Expr("pool_used_quota + ?", quota),
+			"accessed_time":   common.GetTimestamp(),
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		reserved = res.RowsAffected == 1
+		return nil
+	})
+	return reserved, err
+}
+
 // tryReservePoolChild 处理访客 Key 的预扣。handled=false 表示该令牌不是访客 Key，交回原流程。
 func tryReservePoolChild(id int, key string, quota int) (reserved, handled bool, err error) {
 	link, lerr := getPoolLink(id)
@@ -373,8 +495,8 @@ func tryReservePoolChild(id int, key string, quota int) (reserved, handled bool,
 	if err := reservePoolChildWindow(id, quota, time.Now()); err != nil {
 		return false, true, err
 	}
-	// 先从公益密钥扣：池子不够则整体失败，并归还刚占用的窗口额度。
-	ok, err := TryReserveTokenQuota(parent.Id, parent.Key, quota, parent.UnlimitedQuota)
+	// 先从公益密钥扣：池子或划分额度不够则整体失败，并归还刚占用的窗口额度。
+	ok, err := reservePoolParentQuota(parent, quota)
 	if err != nil || !ok {
 		refundPoolChildWindow(id, quota)
 		if err != nil {
@@ -396,6 +518,11 @@ func refundPoolChild(link *poolLink, id, quota int) {
 	if err != nil {
 		common.SysError(fmt.Sprintf("public pool: parent %d missing while refunding token %d: %v", link.parentID, id, err))
 		return
+	}
+	if err := DB.Model(&Token{}).Where("id = ?", parent.Id).Update(
+		"pool_used_quota", gorm.Expr("CASE WHEN pool_used_quota > ? THEN pool_used_quota - ? ELSE 0 END", quota, quota),
+	).Error; err != nil {
+		common.SysError(fmt.Sprintf("public pool: failed to decrement pool_used_quota for parent %d: %v", parent.Id, err))
 	}
 	if err := IncreaseTokenQuota(parent.Id, parent.Key, quota); err != nil {
 		common.SysError(fmt.Sprintf("public pool: failed to refund parent %d: %v", parent.Id, err))
@@ -439,6 +566,10 @@ func poolChildConsume(id, quota int) {
 		common.SysError(fmt.Sprintf("public pool: parent %d missing while charging token %d: %v", link.parentID, id, err))
 		return
 	}
+	if err := DB.Model(&Token{}).Where("id = ?", parent.Id).
+		Update("pool_used_quota", gorm.Expr("pool_used_quota + ?", quota)).Error; err != nil {
+		common.SysError(fmt.Sprintf("public pool: failed to increment pool_used_quota for parent %d: %v", parent.Id, err))
+	}
 	if err := DecreaseTokenQuota(parent.Id, parent.Key, quota); err != nil {
 		common.SysError(fmt.Sprintf("public pool: failed to charge parent %d: %v", parent.Id, err))
 	}
@@ -446,13 +577,14 @@ func poolChildConsume(id, quota int) {
 
 // PoolChildInfo 是访客 Key 对外展示的限额信息（不含公益密钥的余额）。
 type PoolChildInfo struct {
-	IsPoolChild     bool  `json:"is_pool_child"`
-	DailyCapQuota   int   `json:"daily_cap_quota"`
-	DailyUsedQuota  int   `json:"daily_used_quota"`
-	HourlyCapQuota  int   `json:"hourly_cap_quota"`
-	HourlyUsedQuota int   `json:"hourly_used_quota"`
-	ResetAt         int64 `json:"reset_at"`
-	PoolAvailable   bool  `json:"pool_available"`
+	IsPoolChild     bool   `json:"is_pool_child"`
+	PoolType        string `json:"pool_type"`
+	DailyCapQuota   int    `json:"daily_cap_quota"`
+	DailyUsedQuota  int    `json:"daily_used_quota"`
+	HourlyCapQuota  int    `json:"hourly_cap_quota"`
+	HourlyUsedQuota int    `json:"hourly_used_quota"`
+	ResetAt         int64  `json:"reset_at"`
+	PoolAvailable   bool   `json:"pool_available"`
 	// 每日请求次数与图片张数，上限为 0 表示不限制。
 	DailyCapCount   int `json:"daily_cap_count"`
 	DailyUsedCount  int `json:"daily_used_count"`
@@ -496,6 +628,7 @@ func GetPoolChildInfo(token *Token, now time.Time) PoolChildInfo {
 	}
 	if parent, err := loadPoolParent(token.PoolParentId); err == nil {
 		info.PoolAvailable = poolParentUsable(parent)
+		info.PoolType = NormalizePublicPoolType(parent.PublicPoolType)
 	}
 	return info
 }

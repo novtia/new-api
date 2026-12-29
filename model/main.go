@@ -377,8 +377,20 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&PublicKeyClaim{},
+		&GalleryUser{},
+		&GallerySession{},
+		&GalleryCollection{},
+		&GalleryArtwork{},
+		&GalleryFavorite{},
+		&GalleryQuotaLock{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := EnsureGalleryQuotaLockRow(DB); err != nil {
+		return fmt.Errorf("initialize gallery quota lock: %w", err)
+	}
+	if err := migratePublicKeyClaimPoolType(DB); err != nil {
 		return err
 	}
 	if err := InitializeUserAuthVersions(); err != nil {

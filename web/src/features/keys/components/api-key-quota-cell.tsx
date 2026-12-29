@@ -22,6 +22,7 @@ import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import { formatNovelAIPercent, isNovelAIGroup } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -38,7 +39,16 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
-  const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const isNovelAI = isNovelAIGroup(props.apiKey.group)
+  let quotaUnit: string
+  if (isNovelAI) {
+    quotaUnit = '%'
+  } else if (currency.kind === 'tokens') {
+    quotaUnit = t('Tokens')
+  } else {
+    quotaUnit = currency.symbol
+  }
   const used = props.apiKey.used_quota
   const remaining = props.apiKey.remain_quota
   const total = used + remaining
@@ -46,15 +56,21 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const percentage = hasProgress
     ? Math.min(100, Math.max(0, (remaining / total) * 100))
     : 0
-  const formattedUsed = formatQuotaWithCurrency(used, { showSymbol: false })
-  const formattedRemaining = formatQuotaWithCurrency(remaining, {
-    showSymbol: false,
-  })
-  const formattedTotal = formatQuotaWithCurrency(total, { showSymbol: false })
-  const formattedPercentage = new Intl.NumberFormat(
-    toIntlLocale(i18n.resolvedLanguage || i18n.language),
-    { maximumFractionDigits: 1 }
-  ).format(percentage)
+  const usedPercentage = hasProgress ? Math.max(0, 100 - percentage) : 0
+  const formattedUsed = isNovelAI
+    ? formatNovelAIPercent(usedPercentage, 100, locale)
+    : formatQuotaWithCurrency(used, { showSymbol: false })
+  const formattedRemaining = isNovelAI
+    ? formatNovelAIPercent(percentage, 100, locale)
+    : formatQuotaWithCurrency(remaining, {
+        showSymbol: false,
+      })
+  const formattedTotal = isNovelAI
+    ? '100%'
+    : formatQuotaWithCurrency(total, { showSymbol: false })
+  const formattedPercentage = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: 1,
+  }).format(percentage)
   const isInactive =
     props.apiKey.status !== API_KEY_STATUS.ENABLED ||
     remaining <= 0 ||
@@ -77,10 +93,10 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
     details.push({ label: t('Remaining'), value: formattedRemaining })
   }
   details.push({ label: t('Used amount'), value: formattedUsed })
-  if (!props.apiKey.unlimited_quota) {
+  if (!props.apiKey.unlimited_quota && !isNovelAI) {
     details.push({ label: t('Current total quota'), value: formattedTotal })
   }
-  if (hasProgress) {
+  if (hasProgress && !isNovelAI) {
     details.push({
       label: t('Remaining percentage'),
       value: `${formattedPercentage}%`,

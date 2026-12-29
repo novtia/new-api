@@ -15,6 +15,10 @@ func TestPath2RelayMode(t *testing.T) {
 		{path: "/v1/alpha/search?foo=1", want: RelayModeAlphaSearch},
 		{path: "/v1/tools/search", want: RelayModeToolsSearch},
 		{path: "/v1/tools/fetch", want: RelayModeToolsFetch},
+		{path: "/ai/generate-image", want: RelayModeImagesGenerations},
+		{path: "/ai/generate-image-stream", want: RelayModeImagesGenerations},
+		{path: "/ai/upscale", want: RelayModeImagesGenerations},
+		{path: "/ai/encode-vibe", want: RelayModeImagesGenerations},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

@@ -49,6 +49,7 @@ type ThemeProviderState = {
   theme: Theme
   setTheme: (theme: Theme) => void
   resetTheme: () => void
+  setDefaultThemeOverride: (theme: Theme | null) => void
 }
 
 const initialState: ThemeProviderState = {
@@ -57,9 +58,16 @@ const initialState: ThemeProviderState = {
   theme: DEFAULT_THEME,
   setTheme: () => null,
   resetTheme: () => null,
+  setDefaultThemeOverride: () => null,
 }
 
 const ThemeContext = createContext<ThemeProviderState>(initialState)
+
+function getInitialDefaultThemeOverride(): Theme | null {
+  if (typeof window === 'undefined') return null
+  const path = window.location.pathname || ''
+  return path === '/novelai' || path.startsWith('/novelai/') ? 'light' : null
+}
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === 'undefined') return 'light'
@@ -78,11 +86,24 @@ export function ThemeProvider({
   storageKey = THEME_STORAGE_KEYS.mode,
   ...props
 }: ThemeProviderProps) {
+  const [hasExplicitTheme, setHasExplicitTheme] = useState(() => {
+    if (typeof window === 'undefined') return false
+    try {
+      const value = window.localStorage.getItem(storageKey)
+      return value !== null && THEMES.has(value as Theme)
+    } catch {
+      return false
+    }
+  })
+  const [defaultThemeOverride, setDefaultThemeOverride] =
+    useState<Theme | null>(() => getInitialDefaultThemeOverride())
   const [theme, _setTheme] = useState<Theme>(() =>
     readThemePreference(storageKey, THEMES, defaultTheme)
   )
+  const effectiveDefaultTheme = defaultThemeOverride ?? defaultTheme
+  const effectiveTheme = hasExplicitTheme ? theme : effectiveDefaultTheme
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    resolveTheme(theme)
+    resolveTheme(effectiveTheme)
   )
 
   useEffect(() => {
@@ -90,7 +111,8 @@ export function ThemeProvider({
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
     const applyTheme = () => {
-      const nextResolvedTheme = theme === 'system' ? getSystemTheme() : theme
+      const nextResolvedTheme =
+        effectiveTheme === 'system' ? getSystemTheme() : effectiveTheme
       root.classList.remove('light', 'dark')
       root.classList.add(nextResolvedTheme)
       setResolvedTheme(nextResolvedTheme)
@@ -101,30 +123,39 @@ export function ThemeProvider({
     mediaQuery.addEventListener('change', applyTheme)
 
     return () => mediaQuery.removeEventListener('change', applyTheme)
-  }, [theme])
+  }, [effectiveTheme])
 
   const setTheme = useCallback(
-    (theme: Theme) => {
-      writeThemePreference(storageKey, theme)
-      _setTheme(theme)
+    (nextTheme: Theme) => {
+      writeThemePreference(storageKey, nextTheme)
+      setHasExplicitTheme(true)
+      _setTheme(nextTheme)
     },
     [storageKey]
   )
 
   const resetTheme = useCallback(() => {
     writeThemePreference(storageKey, null)
+    setHasExplicitTheme(false)
     _setTheme(defaultTheme)
   }, [defaultTheme, storageKey])
 
   const contextValue = useMemo(
     () => ({
-      defaultTheme,
+      defaultTheme: effectiveDefaultTheme,
       resolvedTheme,
       resetTheme,
-      theme,
+      theme: effectiveTheme,
       setTheme,
+      setDefaultThemeOverride,
     }),
-    [defaultTheme, resolvedTheme, resetTheme, theme, setTheme]
+    [
+      effectiveDefaultTheme,
+      resolvedTheme,
+      resetTheme,
+      effectiveTheme,
+      setTheme,
+    ]
   )
 
   return (

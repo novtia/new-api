@@ -140,9 +140,10 @@ func TestProcessDiscordClaimSuccessAndIdempotent(t *testing.T) {
 	pool := createPoolForTest(t, 10_000_000)
 	md.addUser("alice", "alice", oldAccount, oldMember, true)
 
-	ticket, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "10.0.0.1")
+	ticket, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "10.0.0.1", model.PublicPoolTypeLLM)
 	require.Empty(t, errCode)
 	assert.True(t, strings.HasPrefix(ticket.key, "sk-"))
+	assert.Equal(t, model.PublicPoolTypeLLM, ticket.poolType)
 	assert.False(t, ticket.existing)
 
 	child, err := model.GetTokenById(1 + pool.Id)
@@ -152,11 +153,41 @@ func TestProcessDiscordClaimSuccessAndIdempotent(t *testing.T) {
 	assert.False(t, child.AllowUserQuotaQuery)
 
 	// 同一个 Discord 账号换 IP 再来，拿到同一把 Key，不会新建。
-	again, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "203.0.113.77")
+	again, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "203.0.113.77", model.PublicPoolTypeLLM)
 	require.Empty(t, errCode)
 	assert.True(t, again.existing)
 	assert.Equal(t, ticket.key, again.key)
 	assert.EqualValues(t, 1, countChildren(t, pool.Id))
+}
+
+func TestProcessDiscordClaimSeparatePoolsPerType(t *testing.T) {
+	md := setupPublicKeyTest(t)
+	llmPool := createPoolForTest(t, 10_000_000)
+	naiPool := model.Token{
+		UserId:           1,
+		Key:              "pool-nai-" + common.GetRandomString(8),
+		Name:             "novelai-pool",
+		Status:           common.TokenStatusEnabled,
+		ExpiredTime:      -1,
+		RemainQuota:      8_000_000,
+		IsPublicPool:     true,
+		PublicPoolType:   model.PublicPoolTypeNovelAI,
+		PoolQuotaPercent: 50,
+	}
+	require.NoError(t, naiPool.Insert())
+	md.addUser("alice", "alice", oldAccount, oldMember, true)
+
+	llmTicket, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "10.0.0.1", model.PublicPoolTypeLLM)
+	require.Empty(t, errCode)
+	naiTicket, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "10.0.0.1", model.PublicPoolTypeNovelAI)
+	require.Empty(t, errCode)
+	assert.NotEqual(t, llmTicket.key, naiTicket.key)
+	assert.Equal(t, model.PublicPoolTypeLLM, llmTicket.poolType)
+	assert.Equal(t, model.PublicPoolTypeNovelAI, naiTicket.poolType)
+	assert.EqualValues(t, 1, countChildren(t, llmPool.Id))
+	assert.EqualValues(t, 1, countChildren(t, naiPool.Id))
+	assert.Equal(t, "/balance/llm", poolRedirectPath(model.PublicPoolTypeLLM))
+	assert.Equal(t, "/balance/novelai", poolRedirectPath(model.PublicPoolTypeNovelAI))
 }
 
 func TestProcessDiscordClaimRejections(t *testing.T) {
@@ -173,7 +204,7 @@ func TestProcessDiscordClaimRejections(t *testing.T) {
 		"unknown":    pkErrDiscord,
 	}
 	for code, want := range cases {
-		_, errCode := processDiscordClaim(context.Background(), code, "http://x/cb", "10.0.0.2")
+		_, errCode := processDiscordClaim(context.Background(), code, "http://x/cb", "10.0.0.2", model.PublicPoolTypeLLM)
 		assert.Equal(t, want, errCode, code)
 	}
 	assert.EqualValues(t, 0, countChildren(t, pool.Id), "rejected visitors must not receive keys")
@@ -184,13 +215,13 @@ func TestProcessDiscordClaimBannedAccountCannotReclaim(t *testing.T) {
 	createPoolForTest(t, 10_000_000)
 	md.addUser("mallory", "mallory", oldAccount, oldMember, true)
 
-	_, errCode := processDiscordClaim(context.Background(), "mallory", "http://x/cb", "10.0.0.3")
+	_, errCode := processDiscordClaim(context.Background(), "mallory", "http://x/cb", "10.0.0.3", model.PublicPoolTypeLLM)
 	require.Empty(t, errCode)
 	var claim model.PublicKeyClaim
 	require.NoError(t, model.DB.First(&claim).Error)
 	require.NoError(t, model.BanPublicKeyClaim(claim.Id))
 
-	_, errCode = processDiscordClaim(context.Background(), "mallory", "http://x/cb", "198.51.100.9")
+	_, errCode = processDiscordClaim(context.Background(), "mallory", "http://x/cb", "198.51.100.9", model.PublicPoolTypeLLM)
 	assert.Equal(t, pkErrBanned, errCode)
 }
 
@@ -199,13 +230,13 @@ func TestProcessDiscordClaimIPLimitAndNoPool(t *testing.T) {
 	t.Setenv("PUBLIC_POOL_CLAIMS_PER_IP_PER_DAY", "2")
 
 	md.addUser("u1", "u1", oldAccount, oldMember, true)
-	_, errCode := processDiscordClaim(context.Background(), "u1", "http://x/cb", "10.0.0.4")
+	_, errCode := processDiscordClaim(context.Background(), "u1", "http://x/cb", "10.0.0.4", model.PublicPoolTypeLLM)
 	assert.Equal(t, pkErrNoPool, errCode, "no pool configured yet")
 
 	createPoolForTest(t, 10_000_000)
 	for i, name := range []string{"u1", "u2", "u3"} {
 		md.addUser(name, name, oldAccount, oldMember, true)
-		_, errCode := processDiscordClaim(context.Background(), name, "http://x/cb", "10.0.0.5")
+		_, errCode := processDiscordClaim(context.Background(), name, "http://x/cb", "10.0.0.5", model.PublicPoolTypeLLM)
 		if i < 2 {
 			assert.Empty(t, errCode, name)
 		} else {
@@ -221,9 +252,9 @@ func TestProcessDiscordClaimRespectsHourlyGlobalLimit(t *testing.T) {
 	md.addUser("a", "a", oldAccount, oldMember, true)
 	md.addUser("b", "b", oldAccount, oldMember, true)
 
-	_, errCode := processDiscordClaim(context.Background(), "a", "http://x/cb", "10.0.1.1")
+	_, errCode := processDiscordClaim(context.Background(), "a", "http://x/cb", "10.0.1.1", model.PublicPoolTypeLLM)
 	require.Empty(t, errCode)
-	_, errCode = processDiscordClaim(context.Background(), "b", "http://x/cb", "10.0.1.2")
+	_, errCode = processDiscordClaim(context.Background(), "b", "http://x/cb", "10.0.1.2", model.PublicPoolTypeLLM)
 	assert.Equal(t, pkErrBusy, errCode)
 }
 
@@ -413,4 +444,139 @@ func TestBalanceUnlockRequiresTurnstile(t *testing.T) {
 	common.TurnstileCheckEnabled = true
 	w = doRequest(r, http.MethodPost, "/unlock", "", "203.0.113.50")
 	assert.Contains(t, w.Body.String(), `"success":true`)
+}
+
+func TestGalleryDiscordAuthFlowAndIsolation(t *testing.T) {
+	md := setupPublicKeyTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.GalleryUser{}, &model.GallerySession{}))
+	md.addUser("gal_alice", "gal_alice", oldAccount, oldMember, true)
+	md.mu.Lock()
+	aliceID := md.users["gal_alice"].id
+	md.mu.Unlock()
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/api/gallery/auth/me", TryGalleryUserAuth(), GetGalleryAuthMe)
+	r.GET("/api/gallery/auth/discord/start", GalleryDiscordStart)
+	r.GET("/api/public_key/discord/callback", PublicKeyDiscordCallback)
+	r.POST("/api/gallery/auth/logout", TryGalleryUserAuth(), GalleryLogout)
+	r.GET("/api/gallery/protected", func(c *gin.Context) {
+		// Simulate a logged-in New API user session that MUST be ignored by GalleryUserAuth.
+		c.Set("id", 99)
+		c.Set("role", common.RoleRootUser)
+		c.Next()
+	}, GalleryUserAuth(), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"gallery_user_id": c.GetInt(galleryUserIDContextKey)})
+	})
+
+	// 1. Works even with no public key pool configured.
+	w := doRequest(r, http.MethodGet, "/api/gallery/auth/me", "", "198.51.100.1")
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"discord_available":true`)
+	assert.Contains(t, w.Body.String(), `"user":null`)
+
+	// 2. New API user context without gallery cookie is rejected with 401.
+	w = doRequest(r, http.MethodGet, "/api/gallery/protected", "", "198.51.100.1")
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+
+	// 3. Start sets HttpOnly nonce cookie bound to callback state.
+	w = doRequest(r, http.MethodGet, "/api/gallery/auth/discord/start", "", "198.51.100.1")
+	require.Equal(t, http.StatusOK, w.Code)
+	var start struct {
+		Success bool `json:"success"`
+		Data    struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &start))
+	require.True(t, start.Success)
+	authURL, err := url.Parse(start.Data.URL)
+	require.NoError(t, err)
+	state := authURL.Query().Get("state")
+	require.NotEmpty(t, state)
+	var nonceCookie *http.Cookie
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == galleryOAuthNonceCookieName {
+			nonceCookie = ck
+		}
+	}
+	require.NotNil(t, nonceCookie)
+	assert.True(t, nonceCookie.HttpOnly)
+
+	// 4. Callback missing nonce cookie is rejected (login CSRF defense).
+	reqNoNonce := httptest.NewRequest(http.MethodGet, "/api/public_key/discord/callback?code=gal_alice&state="+state, nil)
+	reqNoNonce.Header.Set("CF-Connecting-IP", "198.51.100.1")
+	wNoNonce := httptest.NewRecorder()
+	r.ServeHTTP(wNoNonce, reqNoNonce)
+	assert.Equal(t, http.StatusFound, wNoNonce.Code)
+	assert.Equal(t, "/novelai/gallery#auth_error="+pkErrStateInvalid, wNoNonce.Header().Get("Location"))
+
+	// 5. Fresh start + valid nonce cookie signs user in and sets opaque HttpOnly session cookie.
+	w = doRequest(r, http.MethodGet, "/api/gallery/auth/discord/start", "", "198.51.100.1")
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &start))
+	authURL, _ = url.Parse(start.Data.URL)
+	state = authURL.Query().Get("state")
+	nonceCookie = nil
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == galleryOAuthNonceCookieName {
+			nonceCookie = ck
+		}
+	}
+	require.NotNil(t, nonceCookie)
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/public_key/discord/callback?code=gal_alice&state="+state, nil)
+	cbReq.Header.Set("CF-Connecting-IP", "198.51.100.1")
+	cbReq.AddCookie(nonceCookie)
+	wCB := httptest.NewRecorder()
+	r.ServeHTTP(wCB, cbReq)
+	require.Equal(t, http.StatusFound, wCB.Code)
+	assert.Equal(t, "/novelai/gallery", wCB.Header().Get("Location"))
+
+	var sessCookie *http.Cookie
+	for _, ck := range wCB.Result().Cookies() {
+		if ck.Name == gallerySessionCookieName && ck.Value != "" {
+			sessCookie = ck
+		}
+	}
+	require.NotNil(t, sessCookie)
+	assert.True(t, sessCookie.HttpOnly)
+	assert.Equal(t, "/api", sessCookie.Path)
+
+	// DB must store only the SHA-256 hash, never the raw session token.
+	var stored model.GallerySession
+	require.NoError(t, model.DB.First(&stored).Error)
+	assert.NotEqual(t, sessCookie.Value, stored.TokenHash)
+	assert.Equal(t, sha256Hex(sessCookie.Value), stored.TokenHash)
+
+	// 6. Authenticated request resolves Discord GalleryUser (not New API user 99).
+	protReq := httptest.NewRequest(http.MethodGet, "/api/gallery/protected", nil)
+	protReq.AddCookie(sessCookie)
+	wProt := httptest.NewRecorder()
+	r.ServeHTTP(wProt, protReq)
+	require.Equal(t, http.StatusOK, wProt.Code)
+	assert.Contains(t, wProt.Body.String(), `"gallery_user_id":1`)
+
+	meReq := httptest.NewRequest(http.MethodGet, "/api/gallery/auth/me", nil)
+	meReq.AddCookie(sessCookie)
+	wMe := httptest.NewRecorder()
+	r.ServeHTTP(wMe, meReq)
+	assert.Contains(t, wMe.Body.String(), aliceID)
+
+	// 7. Logout revokes session immediately.
+	outReq := httptest.NewRequest(http.MethodPost, "/api/gallery/auth/logout", nil)
+	outReq.AddCookie(sessCookie)
+	wOut := httptest.NewRecorder()
+	r.ServeHTTP(wOut, outReq)
+	require.Equal(t, http.StatusOK, wOut.Code)
+
+	protReq2 := httptest.NewRequest(http.MethodGet, "/api/gallery/protected", nil)
+	protReq2.AddCookie(sessCookie)
+	wProt2 := httptest.NewRecorder()
+	r.ServeHTTP(wProt2, protReq2)
+	assert.Equal(t, http.StatusUnauthorized, wProt2.Code)
+
+	// 8. Avatar URL validation rejects non-numeric IDs and unsafe hashes.
+	assert.Equal(t, "https://cdn.discordapp.com/avatars/12345/a_bcdef123.png?size=64", DiscordAvatarURL("12345", "a_bcdef123"))
+	assert.Empty(t, DiscordAvatarURL("12345", "../../evil"))
+	assert.Empty(t, DiscordAvatarURL("not-digits", "abcd1234"))
 }

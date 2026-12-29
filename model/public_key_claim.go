@@ -2,11 +2,13 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -14,11 +16,12 @@ var (
 	ErrNoPublicPool            = errors.New("no public pool is available right now")
 )
 
-// PublicKeyClaim 记录“哪个 Discord 账号领取了哪个访客 Key”。
-// DiscordId 唯一索引是“一人一 Key”的最终保证，不依赖应用层的先查后写。
+// PublicKeyClaim 记录“哪个 Discord 账号在哪个公益池类型领取了哪个访客 Key”。
+// (DiscordId, PoolType) 联合唯一索引是“每种类型一人一 Key”的最终保证。
 type PublicKeyClaim struct {
 	Id          int    `json:"id" gorm:"primaryKey"`
-	DiscordId   string `json:"discord_id" gorm:"type:varchar(32);uniqueIndex"`
+	DiscordId   string `json:"discord_id" gorm:"type:varchar(32);uniqueIndex:idx_pk_claim_discord_pool,priority:1"`
+	PoolType    string `json:"pool_type" gorm:"type:varchar(16);default:'llm';uniqueIndex:idx_pk_claim_discord_pool,priority:2"`
 	DiscordName string `json:"discord_name" gorm:"type:varchar(128)"`
 	TokenId     int    `json:"token_id" gorm:"index"`
 	PoolId      int    `json:"pool_id" gorm:"index"`
@@ -28,8 +31,19 @@ type PublicKeyClaim struct {
 }
 
 func GetPublicKeyClaimByDiscordID(discordID string) (*PublicKeyClaim, error) {
+	return GetPublicKeyClaimByDiscordIDAndType(discordID, PublicPoolTypeLLM)
+}
+
+func GetPublicKeyClaimByDiscordIDAndType(discordID, poolType string) (*PublicKeyClaim, error) {
+	normalized := NormalizePublicPoolType(poolType)
 	var c PublicKeyClaim
-	if err := DB.Where("discord_id = ?", discordID).Take(&c).Error; err != nil {
+	query := DB.Where("discord_id = ?", discordID)
+	if normalized == PublicPoolTypeLLM {
+		query = query.Where("pool_type = ? OR pool_type = '' OR pool_type IS NULL", PublicPoolTypeLLM)
+	} else {
+		query = query.Where("pool_type = ?", normalized)
+	}
+	if err := query.Take(&c).Error; err != nil {
 		return nil, err
 	}
 	return &c, nil
@@ -47,27 +61,49 @@ func CountPublicKeyClaimsSince(since int64) (int64, error) {
 	return n, err
 }
 
-// PickPublicPool 选出当前可用且剩余额度最多的公益密钥。
+// PickPublicPool 选出 LLM 公益池中可用额度最多的密钥。
 func PickPublicPool() (*Token, error) {
+	return PickPublicPoolByType(PublicPoolTypeLLM)
+}
+
+// PickPublicPoolByType 选出指定类型中当前可用且可划拨额度最多的公益密钥。
+func PickPublicPoolByType(poolType string) (*Token, error) {
+	normalized := NormalizePublicPoolType(poolType)
 	var pools []Token
-	if err := DB.Where("is_public_pool = ? AND status = ?", true, common.TokenStatusEnabled).
-		Order("remain_quota desc").Find(&pools).Error; err != nil {
+	query := DB.Where("is_public_pool = ? AND status = ?", true, common.TokenStatusEnabled)
+	if normalized == PublicPoolTypeLLM {
+		query = query.Where("public_pool_type = ? OR public_pool_type = '' OR public_pool_type IS NULL", PublicPoolTypeLLM)
+	} else {
+		query = query.Where("public_pool_type = ?", normalized)
+	}
+	if err := query.Find(&pools).Error; err != nil {
 		return nil, err
 	}
+	var best *Token
+	bestAvailable := 0
 	for i := range pools {
-		if poolParentUsable(&pools[i]) {
-			return &pools[i], nil
+		if !poolParentUsable(&pools[i]) {
+			continue
+		}
+		avail := PublicPoolAvailableQuota(&pools[i])
+		if best == nil || avail > bestAvailable {
+			best = &pools[i]
+			bestAvailable = avail
 		}
 	}
-	return nil, ErrNoPublicPool
+	if best == nil {
+		return nil, ErrNoPublicPool
+	}
+	return best, nil
 }
 
 // CreatePublicKeyClaim 在同一事务内创建访客 Key 与领取记录。
-// 同一个 Discord 账号并发领取时，唯一索引保证只有一个事务成功，其余整体回滚。
+// 同一个 Discord 账号并发领取同一类型时，联合唯一索引保证只有一个事务成功，其余整体回滚。
 func CreatePublicKeyClaim(pool *Token, claim *PublicKeyClaim, key string) (*Token, error) {
 	now := common.GetTimestamp()
 	dailyCap, hourlyCap := EffectivePoolCaps(pool)
 	dailyCount, dailyImages := EffectivePoolCountCaps(pool)
+	poolType := NormalizePublicPoolType(pool.PublicPoolType)
 	child := &Token{
 		UserId:             pool.UserId,
 		Name:               "公益-" + claim.DiscordName,
@@ -85,6 +121,7 @@ func CreatePublicKeyClaim(pool *Token, claim *PublicKeyClaim, key string) (*Toke
 		// 访客 Key 不允许查询账户余额，余额页只展示限额信息。
 		AllowUserQuotaQuery: false,
 		PoolParentId:        pool.Id,
+		PublicPoolType:      poolType,
 		DailyCapQuota:       dailyCap,
 		HourlyCapQuota:      hourlyCap,
 		DailyCapCount:       dailyCount,
@@ -96,6 +133,7 @@ func CreatePublicKeyClaim(pool *Token, claim *PublicKeyClaim, key string) (*Toke
 		}
 		claim.TokenId = child.Id
 		claim.PoolId = pool.Id
+		claim.PoolType = poolType
 		claim.CreatedAt = now
 		return tx.Create(claim).Error
 	})
@@ -106,6 +144,198 @@ func CreatePublicKeyClaim(pool *Token, claim *PublicKeyClaim, key string) (*Toke
 		return nil, err
 	}
 	return child, nil
+}
+
+// migratePublicKeyClaimPoolType backfills legacy pool types and replaces any
+// single-column unique constraint/index on public_key_claims.discord_id with
+// the composite unique index (discord_id, pool_type). Safe to run repeatedly.
+func migratePublicKeyClaimPoolType(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	if db.Migrator().HasTable(&Token{}) && db.Migrator().HasColumn(&Token{}, "public_pool_type") {
+		if err := db.Model(&Token{}).
+			Where("is_public_pool = ? AND (public_pool_type IS NULL OR public_pool_type = '')", true).
+			Update("public_pool_type", PublicPoolTypeLLM).Error; err != nil {
+			return fmt.Errorf("backfill token public_pool_type: %w", err)
+		}
+	}
+	if !db.Migrator().HasTable(&PublicKeyClaim{}) || !db.Migrator().HasColumn(&PublicKeyClaim{}, "pool_type") {
+		return nil
+	}
+	if err := db.Model(&PublicKeyClaim{}).
+		Where("pool_type IS NULL OR pool_type = ''").
+		Update("pool_type", PublicPoolTypeLLM).Error; err != nil {
+		return fmt.Errorf("backfill public_key_claims pool_type: %w", err)
+	}
+	switch db.Dialector.Name() {
+	case "sqlite":
+		if err := dropLegacyDiscordUniqueSQLite(db); err != nil {
+			return err
+		}
+	case "mysql":
+		if err := dropLegacyDiscordUniqueMySQL(db); err != nil {
+			return err
+		}
+	case "postgres":
+		if err := dropLegacyDiscordUniquePostgres(db); err != nil {
+			return err
+		}
+	}
+	if !db.Migrator().HasIndex(&PublicKeyClaim{}, "idx_pk_claim_discord_pool") {
+		if err := db.Migrator().CreateIndex(&PublicKeyClaim{}, "idx_pk_claim_discord_pool"); err != nil {
+			return fmt.Errorf("create idx_pk_claim_discord_pool: %w", err)
+		}
+	}
+	return nil
+}
+
+func dropLegacyDiscordUniqueSQLite(db *gorm.DB) error {
+	var indexes []struct {
+		Name   string `gorm:"column:name"`
+		Unique int    `gorm:"column:unique"`
+		Origin string `gorm:"column:origin"`
+	}
+	if err := db.Raw("PRAGMA index_list('public_key_claims')").Scan(&indexes).Error; err != nil {
+		return err
+	}
+	needsRebuild := false
+	for _, idx := range indexes {
+		if idx.Unique == 0 || idx.Name == "idx_pk_claim_discord_pool" {
+			continue
+		}
+		var cols []struct {
+			Name string `gorm:"column:name"`
+		}
+		if err := db.Raw("PRAGMA index_info('" + strings.ReplaceAll(idx.Name, "'", "''") + "')").Scan(&cols).Error; err != nil {
+			return err
+		}
+		if len(cols) != 1 || cols[0].Name != "discord_id" {
+			continue
+		}
+		if idx.Origin == "u" {
+			needsRebuild = true
+			continue
+		}
+		if err := db.Exec("DROP INDEX IF EXISTS `" + strings.ReplaceAll(idx.Name, "`", "") + "`").Error; err != nil {
+			return err
+		}
+	}
+	if needsRebuild {
+		return rebuildPublicKeyClaimsSQLite(db)
+	}
+	return nil
+}
+
+func rebuildPublicKeyClaimsSQLite(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`CREATE TABLE public_key_claims_new (
+			id integer PRIMARY KEY AUTOINCREMENT,
+			discord_id varchar(32),
+			pool_type varchar(16) DEFAULT 'llm',
+			discord_name varchar(128),
+			token_id integer,
+			pool_id integer,
+			client_ip varchar(64),
+			created_at bigint,
+			banned numeric DEFAULT false
+		)`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO public_key_claims_new (id, discord_id, pool_type, discord_name, token_id, pool_id, client_ip, created_at, banned)
+			SELECT id, discord_id, COALESCE(NULLIF(pool_type, ''), 'llm'), discord_name, token_id, pool_id, client_ip, created_at, banned FROM public_key_claims`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("DROP TABLE public_key_claims").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("ALTER TABLE public_key_claims_new RENAME TO public_key_claims").Error; err != nil {
+			return err
+		}
+		return tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_pk_claim_discord_pool ON public_key_claims (discord_id, pool_type)").Error
+	})
+}
+
+func dropLegacyDiscordUniqueMySQL(db *gorm.DB) error {
+	var rows []struct {
+		IndexName  string `gorm:"column:index_name"`
+		ColumnName string `gorm:"column:column_name"`
+	}
+	err := db.Raw(`
+		SELECT index_name, column_name
+		FROM information_schema.statistics
+		WHERE table_schema = DATABASE()
+			AND table_name = 'public_key_claims'
+			AND non_unique = 0
+			AND index_name <> 'PRIMARY'
+			AND index_name <> 'idx_pk_claim_discord_pool'
+	`).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	byIndex := make(map[string][]string)
+	for _, r := range rows {
+		byIndex[r.IndexName] = append(byIndex[r.IndexName], r.ColumnName)
+	}
+	for name, cols := range byIndex {
+		if len(cols) == 1 && cols[0] == "discord_id" {
+			if err := db.Exec("ALTER TABLE `public_key_claims` DROP INDEX `" + strings.ReplaceAll(name, "`", "") + "`").Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func dropLegacyDiscordUniquePostgres(db *gorm.DB) error {
+	var constraints []struct {
+		Name string `gorm:"column:conname"`
+	}
+	if err := db.Raw(`
+		SELECT c.conname
+		FROM pg_constraint c
+		JOIN pg_class t ON t.oid = c.conrelid
+		JOIN pg_namespace n ON n.oid = t.relnamespace
+		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.conkey[1]
+		WHERE n.nspname = current_schema()
+			AND t.relname = 'public_key_claims'
+			AND c.contype = 'u'
+			AND array_length(c.conkey, 1) = 1
+			AND a.attname = 'discord_id'
+	`).Scan(&constraints).Error; err != nil {
+		return err
+	}
+	for _, con := range constraints {
+		if err := db.Exec("ALTER TABLE ? DROP CONSTRAINT ?", clause.Table{Name: "public_key_claims"}, clause.Column{Name: con.Name}).Error; err != nil {
+			return err
+		}
+	}
+	var indexes []struct {
+		Name string `gorm:"column:indexname"`
+	}
+	if err := db.Raw(`
+		SELECT i.relname AS indexname
+		FROM pg_index ix
+		JOIN pg_class t ON t.oid = ix.indrelid
+		JOIN pg_class i ON i.oid = ix.indexrelid
+		JOIN pg_namespace n ON n.oid = t.relnamespace
+		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[0]
+		WHERE n.nspname = current_schema()
+			AND t.relname = 'public_key_claims'
+			AND ix.indisunique
+			AND NOT ix.indisprimary
+			AND ix.indnatts = 1
+			AND a.attname = 'discord_id'
+			AND i.relname <> 'idx_pk_claim_discord_pool'
+	`).Scan(&indexes).Error; err != nil {
+		return err
+	}
+	for _, idx := range indexes {
+		if err := db.Exec("DROP INDEX IF EXISTS ?", clause.Column{Name: idx.Name}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isUniqueViolation(err error) bool {

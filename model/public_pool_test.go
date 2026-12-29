@@ -482,3 +482,91 @@ func TestPoolChildConcurrentCountReservesNeverExceedCap(t *testing.T) {
 	assert.EqualValues(t, 10, ok)
 	assert.Equal(t, 10, getTokenFromDB(t, child.Id).DailyUsedCount)
 }
+
+func TestPublicPoolQuotaPercentReservesPrivateShareAndAutoUpdates(t *testing.T) {
+	setupPoolTest(t)
+	pool := Token{
+		UserId:           1,
+		Key:              "pool-nai-" + common.GetRandomString(8),
+		Name:             "nai-pool",
+		Status:           common.TokenStatusEnabled,
+		ExpiredTime:      -1,
+		RemainQuota:      1_000_000,
+		IsPublicPool:     true,
+		PublicPoolType:   PublicPoolTypeNovelAI,
+		PoolQuotaPercent: 60,
+	}
+	require.NoError(t, pool.Insert())
+	child := createTestPoolChild(t, pool, 2_000_000, 0)
+
+	budget, bounded := PublicPoolBudgetQuota(&pool)
+	assert.True(t, bounded)
+	assert.Equal(t, 600_000, budget)
+	assert.Equal(t, 600_000, PublicPoolAvailableQuota(&pool))
+
+	ok, err := TryReserveTokenQuota(child.Id, child.Key, 400_000, true)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	// Remaining 400k of the 1M key is reserved and must not be consumed by visitors.
+	ok, err = TryReserveTokenQuota(child.Id, child.Key, 300_000, true)
+	assert.False(t, ok)
+	assert.ErrorIs(t, err, ErrPublicPoolExhausted)
+
+	// Finish the remaining 200k of the public allocation; 400k stays intact on parent.
+	ok, err = TryReserveTokenQuota(child.Id, child.Key, 200_000, true)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	gotPool := getTokenFromDB(t, pool.Id)
+	assert.Equal(t, 400_000, gotPool.RemainQuota)
+	assert.Equal(t, 600_000, gotPool.PoolUsedQuota)
+	assert.False(t, poolParentUsable(&gotPool))
+
+	// Raising total quota from 1M to 2M auto-updates 60% budget to 1.2M (600k more available).
+	require.NoError(t, DB.Model(&Token{}).Where("id = ?", pool.Id).Update("remain_quota", 1_400_000).Error)
+	gotPool = getTokenFromDB(t, pool.Id)
+	budget, bounded = PublicPoolBudgetQuota(&gotPool)
+	assert.True(t, bounded)
+	assert.Equal(t, 1_200_000, budget)
+	assert.Equal(t, 600_000, PublicPoolAvailableQuota(&gotPool))
+	assert.True(t, poolParentUsable(&gotPool))
+
+	ok, err = TryReserveTokenQuota(child.Id, child.Key, 500_000, true)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, 1_100_000, getTokenFromDB(t, pool.Id).PoolUsedQuota)
+	assert.Equal(t, 900_000, getTokenFromDB(t, pool.Id).RemainQuota)
+}
+
+func TestMigratePublicKeyClaimPoolTypeSQLiteIdempotent(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.Exec("DROP TABLE IF EXISTS public_key_claims").Error)
+	require.NoError(t, DB.Exec(`CREATE TABLE public_key_claims (
+		id integer PRIMARY KEY AUTOINCREMENT,
+		discord_id varchar(32),
+		discord_name varchar(128),
+		token_id integer,
+		pool_id integer,
+		client_ip varchar(64),
+		created_at bigint,
+		banned numeric DEFAULT false
+	)`).Error)
+	require.NoError(t, DB.Exec("CREATE UNIQUE INDEX idx_public_key_claims_discord_id ON public_key_claims(discord_id)").Error)
+	require.NoError(t, DB.Exec("INSERT INTO public_key_claims (discord_id, discord_name, token_id, pool_id, client_ip, created_at, banned) VALUES ('u1', 'alice', 1, 1, '1.1.1.1', 100, 0)").Error)
+
+	require.NoError(t, DB.AutoMigrate(&PublicKeyClaim{}))
+	require.NoError(t, migratePublicKeyClaimPoolType(DB))
+	// Second run must be a safe no-op.
+	require.NoError(t, migratePublicKeyClaimPoolType(DB))
+
+	var existing PublicKeyClaim
+	require.NoError(t, DB.Where("discord_id = ?", "u1").Take(&existing).Error)
+	assert.Equal(t, PublicPoolTypeLLM, existing.PoolType)
+
+	// Same Discord user can now claim a NovelAI key, while duplicate LLM claim fails.
+	naiClaim := PublicKeyClaim{DiscordId: "u1", PoolType: PublicPoolTypeNovelAI, DiscordName: "alice", TokenId: 2, PoolId: 2, CreatedAt: 101}
+	require.NoError(t, DB.Create(&naiClaim).Error)
+	dupLLM := PublicKeyClaim{DiscordId: "u1", PoolType: PublicPoolTypeLLM, DiscordName: "alice", TokenId: 3, PoolId: 1, CreatedAt: 102}
+	assert.Error(t, DB.Create(&dupLLM).Error)
+}

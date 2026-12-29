@@ -153,7 +153,9 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
   return button ?? null
 }
 
-function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
+function getControlByLabel(
+  labelText: 'Name' | 'Quantity' | 'Quota'
+): HTMLInputElement
 function getControlByLabel(labelText: 'Group'): HTMLButtonElement
 function getControlByLabel(labelText: 'Auto group order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
@@ -422,5 +424,52 @@ describe('API keys mutate drawer user quota query switch', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
+  })
+})
+
+describe('API keys mutate drawer NovelAI percentage quota display', () => {
+  test('uses percentage preview without USD or Anlas labels for novelai group keys', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    const getFixture = apiClient.get
+    vi.spyOn(apiClient, 'get').mockImplementation((url) => {
+      if (url === '/api/user/self/groups') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              default: { desc: 'Standard access', ratio: 1 },
+              novelai: { desc: 'NovelAI group', ratio: 1 },
+            },
+          },
+        })
+      }
+      return getFixture(url)
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider>
+            <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+
+    selectComboboxOption(getControlByLabel('Group'), 'NovelAI group')
+    fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+
+    expect(getControlByLabel('Quota')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('Anlas')
+
+    fireEvent.click(findButton('Advanced Settings', true))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Public key' }))
+    expect(document.body.textContent).toContain('100%')
   })
 })

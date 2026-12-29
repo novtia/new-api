@@ -73,6 +73,35 @@ func SetApiRouter(router *gin.Engine) {
 			publicKeyRoute.POST("/claims/:id/ban", middleware.AdminAuth(), middleware.DisableCache(), controller.BanPublicKeyClaim)
 		}
 
+		// 社区图库（公开浏览免登录；上传/私密空间/整理操作使用独立 Discord 社区登录，不与 New API 账号互通）
+		galleryRoute := apiRouter.Group("/gallery")
+		{
+			galleryRoute.GET("/auth/me", controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.GetGalleryAuthMe)
+			galleryRoute.GET("/auth/discord/start", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TurnstileCheck(), controller.GalleryDiscordStart)
+			galleryRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.GalleryLogout)
+
+			galleryRoute.GET("/quota", controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.GetGalleryQuota)
+			galleryRoute.GET("/collections", controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.ListGalleryCollections)
+			galleryRoute.GET("/artists", controller.TryGalleryUserAuth(), controller.ListGalleryArtists)
+			galleryRoute.GET("/artworks", controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.ListGalleryArtworks)
+			galleryRoute.GET("/artworks/:id", controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.GetGalleryArtwork)
+
+			galleryAuthed := galleryRoute.Group("")
+			galleryAuthed.Use(middleware.SessionCookieOriginGuard(), controller.GalleryUserAuth(), middleware.DisableCache())
+			{
+				galleryAuthed.POST("/collections", controller.CreateGalleryCollection)
+				galleryAuthed.PUT("/collections/:id", controller.UpdateGalleryCollection)
+				galleryAuthed.DELETE("/collections/:id", controller.DeleteGalleryCollection)
+				galleryAuthed.POST("/artworks/upload", controller.UploadGalleryArtworks)
+				galleryAuthed.POST("/artworks/upload-archive", controller.UploadGalleryArchive)
+				galleryAuthed.PATCH("/artworks/:id", controller.UpdateGalleryArtwork)
+				galleryAuthed.POST("/artworks/batch-move", controller.BatchMoveGalleryArtworks)
+				galleryAuthed.POST("/artworks/batch-delete", controller.BatchDeleteGalleryArtworks)
+				galleryAuthed.POST("/artworks/reorder", controller.ReorderGalleryArtworks)
+				galleryAuthed.POST("/artworks/:id/favorite", controller.ToggleGalleryArtworkFavorite)
+			}
+		}
+
 		apiRouter.POST("/stripe/webhook", anonymousRequestBodyLimit, controller.StripeWebhook)
 		apiRouter.POST("/creem/webhook", anonymousRequestBodyLimit, controller.CreemWebhook)
 		apiRouter.POST("/waffo/webhook", anonymousRequestBodyLimit, controller.WaffoWebhook)

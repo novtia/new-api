@@ -19,9 +19,14 @@
          Keep in sync with ThemeProvider and THEME_STORAGE_KEYS.mode. -->
     <script>
       ;(function () {
-        var theme = 'system'
+        var path = window.location.pathname || ''
+        var fallback =
+          path === '/novelai' || path.indexOf('/novelai/') === 0
+            ? 'light'
+            : 'system'
+        var theme = fallback
         try {
-          theme = localStorage.getItem('newapi:theme:v1:mode') || 'system'
+          theme = localStorage.getItem('newapi:theme:v1:mode') || fallback
         } catch (e) {}
         if (theme !== 'dark' && theme !== 'light') {
           theme = window.matchMedia('(prefers-color-scheme: dark)').matches

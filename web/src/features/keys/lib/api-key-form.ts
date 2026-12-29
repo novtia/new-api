@@ -42,6 +42,8 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       allow_ips: z.string().optional(),
       allow_user_quota_query: z.boolean(),
       is_public_pool: z.boolean(),
+      public_pool_type: z.enum(['llm', 'novelai']),
+      pool_quota_percent: z.number().int().min(0).max(100).optional(),
       pool_daily_cap_dollars: z.number().optional(),
       pool_hourly_cap_dollars: z.number().optional(),
       pool_daily_cap_count: z.number().int().min(0).optional(),
@@ -118,6 +120,8 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   allow_ips: '',
   allow_user_quota_query: true,
   is_public_pool: false,
+  public_pool_type: 'llm',
+  pool_quota_percent: 0,
   group: DEFAULT_GROUP,
   auto_groups_mode: 'inherit',
   auto_groups: [],
@@ -161,10 +165,14 @@ export function transformFormDataToPayload(
     allow_ips: data.allow_ips || '',
     allow_user_quota_query: data.allow_user_quota_query,
     is_public_pool: data.is_public_pool,
-    // 仅公益密钥携带访客限额；留空（0）表示使用服务端默认值。
+    // 仅公益密钥携带类型、划拨比例与访客限额；留空（0）表示使用服务端默认值。
     ...(data.is_public_pool
       ? {
-          daily_cap_quota: parseQuotaFromDollars(data.pool_daily_cap_dollars || 0),
+          public_pool_type: data.public_pool_type,
+          pool_quota_percent: data.pool_quota_percent ?? 0,
+          daily_cap_quota: parseQuotaFromDollars(
+            data.pool_daily_cap_dollars || 0
+          ),
           hourly_cap_quota: parseQuotaFromDollars(
             data.pool_hourly_cap_dollars || 0
           ),
@@ -210,6 +218,9 @@ export function transformApiKeyToFormDefaults(
     allow_ips: apiKey.allow_ips || '',
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
     is_public_pool: !!apiKey.is_public_pool,
+    public_pool_type:
+      apiKey.public_pool_type === 'novelai' ? 'novelai' : 'llm',
+    pool_quota_percent: apiKey.pool_quota_percent ?? 0,
     pool_daily_cap_dollars: apiKey.daily_cap_quota
       ? quotaUnitsToDollars(apiKey.daily_cap_quota)
       : undefined,

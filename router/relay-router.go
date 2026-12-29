@@ -197,6 +197,9 @@ func SetRelayRouter(router *gin.Engine) {
 		novelAIRouter.POST("/upscale", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatNovelAI)
 		})
+		novelAIRouter.POST("/encode-vibe", func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatNovelAI)
+		})
 	}
 
 	// NovelAI subscription & quota query (/user/subscription).

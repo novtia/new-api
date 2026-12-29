@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
@@ -41,30 +43,101 @@ func zipWith(t *testing.T, names ...string) []byte {
 	return buffer.Bytes()
 }
 
-func TestNovelAIRequestIsHeldToTheFreeTier(t *testing.T) {
+func TestNovelAIRequestValidation(t *testing.T) {
 	cases := []struct {
-		name       string
-		path       string
-		parameters string
-		extra      string
-		wantErr    string
+		name         string
+		path         string
+		parameters   string
+		extra        string
+		env          map[string]string
+		isPublicPool bool
+		wantCount    int
+		wantErr      string
 	}{
-		{name: "free-tier request passes", path: "/ai/generate-image", parameters: `{"width":832,"height":1216,"steps":28,"n_samples":1}`},
-		{name: "square limit is inclusive", path: "/ai/generate-image", parameters: `{"width":1024,"height":1024}`},
-		{name: "oversized area is rejected", path: "/ai/generate-image", parameters: `{"width":1472,"height":1472}`, wantErr: "pixels"},
+		{name: "free-tier request passes", path: "/ai/generate-image", parameters: `{"width":832,"height":1216,"steps":28,"n_samples":1}`, wantCount: 1},
+		{name: "points-mode 29 steps passes", path: "/ai/generate-image", parameters: `{"width":832,"height":1216,"steps":29,"n_samples":1}`, wantCount: 1},
+		{name: "large canvas up to 2048x2048 passes", path: "/ai/generate-image", parameters: `{"width":2048,"height":2048,"steps":50,"n_samples":4}`, wantCount: 4},
+		{name: "variation 3 samples passes", path: "/ai/generate-image-stream", extra: `"action":"img2img",`, parameters: `{"width":832,"height":1216,"steps":28,"n_samples":3}`, wantCount: 3},
+		{name: "enhance 1.5x canvas passes", path: "/ai/generate-image-stream", extra: `"action":"img2img",`, parameters: `{"width":1280,"height":1856,"steps":28,"n_samples":1}`, wantCount: 1},
+		{name: "enhance max with upscaled_enhance passes", path: "/ai/generate-image-stream", extra: `"action":"img2img",`, parameters: `{"width":832,"height":1216,"steps":28,"n_samples":1,"upscaled_enhance":true}`, wantCount: 1},
+		{name: "oversized area beyond 2048x2048 is rejected", path: "/ai/generate-image", parameters: `{"width":2112,"height":2048}`, wantErr: "pixels"},
 		{name: "overflowing dimensions are rejected", path: "/ai/generate-image", parameters: `{"width":4294967296,"height":4294967296}`, wantErr: "pixels"},
 		{name: "missing size is rejected", path: "/ai/generate-image", parameters: `{"steps":28}`, wantErr: "width"},
-		{name: "too many steps are rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512,"steps":50}`, wantErr: "steps"},
-		{name: "extra samples are rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512,"n_samples":4}`, wantErr: "n_samples"},
+		{name: "steps above 50 are rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512,"steps":51}`, wantErr: "steps"},
+		{name: "samples above 4 are rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512,"n_samples":5}`, wantErr: "n_samples"},
 		{name: "zero samples are rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512,"n_samples":0}`, wantErr: "n_samples"},
 		{name: "fractional samples are rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512,"n_samples":1.5}`, wantErr: "n_samples"},
 		{name: "unlisted action is rejected", path: "/ai/generate-image", parameters: `{"width":512,"height":512}`, extra: `"action":"upscale",`, wantErr: "action"},
-		{name: "stream endpoint is a stream", path: "/ai/generate-image-stream", parameters: `{"width":512,"height":512}`},
+		{name: "stream endpoint is a stream", path: "/ai/generate-image-stream", parameters: `{"width":512,"height":512}`, wantCount: 1},
+		{
+			name:       "env vars can tighten limits to free tier",
+			path:       "/ai/generate-image",
+			parameters: `{"width":1472,"height":1472}`,
+			env:        map[string]string{"NOVELAI_MAX_PIXELS": "1048576"},
+			wantErr:    "pixels",
+		},
+		{
+			name:       "env vars can tighten max steps",
+			path:       "/ai/generate-image",
+			parameters: `{"width":512,"height":512,"steps":29}`,
+			env:        map[string]string{"NOVELAI_MAX_STEPS": "28"},
+			wantErr:    "steps",
+		},
+		{
+			name:       "env vars can tighten max samples",
+			path:       "/ai/generate-image",
+			parameters: `{"width":512,"height":512,"n_samples":2}`,
+			env:        map[string]string{"NOVELAI_MAX_SAMPLES": "1"},
+			wantErr:    "n_samples",
+		},
+		{
+			name:         "public key allows 832x1216",
+			path:         "/ai/generate-image",
+			parameters:   `{"width":832,"height":1216,"steps":28,"n_samples":1}`,
+			isPublicPool: true,
+			wantCount:    1,
+		},
+		{
+			name:         "public key allows landscape 1216x832",
+			path:         "/ai/generate-image",
+			parameters:   `{"width":1216,"height":832,"steps":28,"n_samples":1}`,
+			isPublicPool: true,
+			wantCount:    1,
+		},
+		{
+			name:         "public key rejects 1024x1024 above 832x1216 area",
+			path:         "/ai/generate-image",
+			parameters:   `{"width":1024,"height":1024,"steps":28,"n_samples":1}`,
+			isPublicPool: true,
+			wantErr:      "832x1216",
+		},
+		{
+			name:         "public key rejects large 1280x1856 canvas",
+			path:         "/ai/generate-image",
+			parameters:   `{"width":1280,"height":1856,"steps":28,"n_samples":1}`,
+			isPublicPool: true,
+			wantErr:      "832x1216",
+		},
+		{
+			name:         "public key respects env override",
+			path:         "/ai/generate-image",
+			parameters:   `{"width":1024,"height":1024}`,
+			isPublicPool: true,
+			env:          map[string]string{"NOVELAI_PUBLIC_POOL_MAX_PIXELS": "1048576"},
+			wantCount:    1,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
 			body := `{"input":"1girl","model":"nai-diffusion-4-5-full",` + tc.extra + `"parameters":` + tc.parameters + `}`
-			request, err := helper.GetAndValidateNovelAIRequest(newContext(t, tc.path, body))
+			ctx := newContext(t, tc.path, body)
+			if tc.isPublicPool {
+				common.SetContextKey(ctx, constant.ContextKeyTokenIsPublicPool, true)
+			}
+			request, err := helper.GetAndValidateNovelAIRequest(ctx)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -75,7 +148,7 @@ func TestNovelAIRequestIsHeldToTheFreeTier(t *testing.T) {
 			assert.Equal(t, strings.HasSuffix(tc.path, "-stream"), request.Stream != nil && *request.Stream)
 			count, err := request.ImageCount(false)
 			require.NoError(t, err)
-			assert.Equal(t, 1, count)
+			assert.Equal(t, tc.wantCount, count)
 		})
 	}
 }
@@ -84,13 +157,50 @@ func TestNovelAIUpstreamBodyKeepsClientFieldsAndMappedModel(t *testing.T) {
 	body := `{"input":"1girl","model":"alias","n":99,"action":"generate","parameters":{"width":512,"height":512,"seed":7}}`
 	c := newContext(t, "/ai/generate-image", body)
 
-	converted, err := (&Adaptor{}).ConvertImageRequest(c, &common.RelayInfo{}, dto.ImageRequest{Model: "nai-diffusion-4-5-full"})
+	converted, err := (&Adaptor{}).ConvertImageRequest(c, &relaycommon.RelayInfo{}, dto.ImageRequest{Model: "nai-diffusion-4-5-full"})
 	require.NoError(t, err)
 
 	assert.JSONEq(t,
 		`{"input":"1girl","model":"nai-diffusion-4-5-full","action":"generate","parameters":{"width":512,"height":512,"seed":7}}`,
 		string(converted.(json.RawMessage)),
 		"model is remapped, the stray top-level n is dropped, everything else is untouched")
+}
+
+func TestNovelAIEncodeVibeValidationAndHeaders(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		env     map[string]string
+		wantErr string
+	}{
+		{name: "valid vibe encode passes", body: `{"model":"nai-diffusion-5-full","image":"aGVsbG8=","information_extracted":0.7}`},
+		{name: "missing image rejected", body: `{"model":"nai-diffusion-5-full"}`, wantErr: "image"},
+		{name: "invalid information_extracted rejected", body: `{"model":"nai-diffusion-5-full","image":"aGVsbG8=","information_extracted":1.5}`, wantErr: "information_extracted"},
+		{name: "disabled by env rejected", body: `{"model":"nai-diffusion-5-full","image":"aGVsbG8="}`, env: map[string]string{"NOVELAI_ALLOW_ENCODE_VIBE": "false"}, wantErr: "not allowed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			req, err := helper.GetAndValidateNovelAIRequest(newContext(t, "/ai/encode-vibe", tc.body))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "nai-diffusion-5-full", req.Model)
+			assert.Equal(t, "encode-vibe", req.Size)
+		})
+	}
+
+	headers := make(http.Header)
+	err := (&Adaptor{}).SetupRequestHeader(newContext(t, "/ai/encode-vibe", `{}`), &headers, &relaycommon.RelayInfo{
+		ChannelMeta:    &relaycommon.ChannelMeta{ApiKey: "pst-test"},
+		RequestURLPath: "/ai/encode-vibe",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "application/octet-stream", headers.Get("Accept"))
 }
 
 func TestNovelAIBilledImageCountFollowsTheZipNotTheArchiveSize(t *testing.T) {
@@ -155,8 +265,8 @@ func TestNovelAIUpscaleValidationAndHeaders(t *testing.T) {
 	adaptor := &Adaptor{}
 	c := newContext(t, "/ai/upscale", `{}`)
 	hdr := make(http.Header)
-	require.NoError(t, adaptor.SetupRequestHeader(c, &hdr, &common.RelayInfo{
-		ChannelMeta: &common.ChannelMeta{
+	require.NoError(t, adaptor.SetupRequestHeader(c, &hdr, &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
 			ApiKey: "pst-test",
 		},
 		RequestURLPath: "/ai/upscale",

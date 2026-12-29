@@ -40,6 +40,9 @@ type tokenRequest struct {
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
 	// 公益密钥开关，仅管理员可设置；未传表示保持原值。
 	IsPublicPool *bool `json:"is_public_pool"`
+	// 公益密钥类型（llm / novelai）与划拨百分比（0 或 100 表示全部，1-99 表示按总额度比例划拨）。
+	PublicPoolType   *string `json:"public_pool_type"`
+	PoolQuotaPercent *int    `json:"pool_quota_percent"`
 	// 公益密钥下每位访客的每日/每小时上限（额度单位，0 表示使用默认值）；未传表示保持原值。
 	DailyCapQuota  *int `json:"daily_cap_quota"`
 	HourlyCapQuota *int `json:"hourly_cap_quota"`
@@ -52,6 +55,23 @@ const maxPoolCountCap = 1000000
 
 // applyPoolLimits 把请求中的访客限额写入公益密钥。未传的字段保持原值；负数或超出范围会报错。
 func applyPoolLimits(c *gin.Context, target *model.Token, request *tokenRequest) bool {
+	if request.PublicPoolType != nil {
+		poolType, ok := model.ParsePublicPoolType(*request.PublicPoolType)
+		if !ok {
+			common.ApiErrorMsg(c, "Invalid public key type")
+			return false
+		}
+		target.PublicPoolType = poolType
+	} else if target.PublicPoolType == "" {
+		target.PublicPoolType = model.PublicPoolTypeLLM
+	}
+	if request.PoolQuotaPercent != nil {
+		if *request.PoolQuotaPercent < 0 || *request.PoolQuotaPercent > 100 {
+			common.ApiErrorMsg(c, "Public quota share must be between 0 and 100")
+			return false
+		}
+		target.PoolQuotaPercent = *request.PoolQuotaPercent
+	}
 	maxQuota := maxTokenQuota()
 	for _, field := range []struct {
 		value *int
@@ -107,7 +127,10 @@ func validatePublicPoolToggle(c *gin.Context, target *model.Token, unlimited boo
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups []string `json:"auto_groups"`
+	AutoGroups         []string `json:"auto_groups"`
+	PoolBudgetQuota    int      `json:"pool_budget_quota"`
+	PoolAvailableQuota int      `json:"pool_available_quota"`
+	PoolReservedQuota  int      `json:"pool_reserved_quota"`
 }
 
 func maxTokenQuota() int {
@@ -134,7 +157,20 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	if len(autoGroups) == 0 {
 		autoGroups = nil
 	}
-	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
+	resp := &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
+	if token.IsPublicPool && !token.UnlimitedQuota {
+		total := max(token.RemainQuota, 0) + max(token.UsedQuota, 0)
+		budget, bounded := model.PublicPoolBudgetQuota(token)
+		if bounded {
+			resp.PoolBudgetQuota = budget
+			resp.PoolReservedQuota = max(total-budget, 0)
+		} else {
+			resp.PoolBudgetQuota = total
+			resp.PoolReservedQuota = 0
+		}
+		resp.PoolAvailableQuota = model.PublicPoolAvailableQuota(token)
+	}
+	return resp
 }
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
@@ -553,7 +589,7 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 		if cleanToken.IsPublicPool {
-			if c.GetInt("role") < common.RoleAdminUser && (request.DailyCapQuota != nil || request.HourlyCapQuota != nil || request.DailyCapCount != nil || request.DailyCapImages != nil) {
+			if c.GetInt("role") < common.RoleAdminUser && (request.PublicPoolType != nil || request.PoolQuotaPercent != nil || request.DailyCapQuota != nil || request.HourlyCapQuota != nil || request.DailyCapCount != nil || request.DailyCapImages != nil) {
 				common.ApiErrorMsg(c, "Only administrators can change public key limits")
 				return
 			}
@@ -602,6 +638,8 @@ func UpdateToken(c *gin.Context) {
 				(previous.AllowIps != nil && cleanToken.AllowIps != nil && *previous.AllowIps != *cleanToken.AllowIps)},
 			{"allow_user_quota_query", previous.AllowUserQuotaQuery != cleanToken.AllowUserQuotaQuery},
 			{"is_public_pool", previous.IsPublicPool != cleanToken.IsPublicPool},
+			{"public_pool_type", previous.PublicPoolType != cleanToken.PublicPoolType},
+			{"pool_quota_percent", previous.PoolQuotaPercent != cleanToken.PoolQuotaPercent},
 			{"public_pool_limits", previous.DailyCapQuota != cleanToken.DailyCapQuota || previous.HourlyCapQuota != cleanToken.HourlyCapQuota ||
 				previous.DailyCapCount != cleanToken.DailyCapCount || previous.DailyCapImages != cleanToken.DailyCapImages},
 			{"group", previous.Group != cleanToken.Group},

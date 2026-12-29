@@ -1,8 +1,8 @@
 // Package novelai relays NovelAI's native image API (/ai/generate-image,
-// /ai/generate-image-stream, and /ai/upscale). Requests and responses are
-// forwarded as NovelAI sends them; the adaptor only authenticates upstream,
-// maps the model name and counts the images in the response so billing and pool
-// limits match what was actually generated.
+// /ai/generate-image-stream, /ai/upscale, and /ai/encode-vibe). Requests and
+// responses are forwarded as NovelAI sends them; the adaptor only authenticates
+// upstream, maps the model name and counts the images in the response so
+// billing and pool limits match what was actually generated.
 package novelai
 
 import (
@@ -69,6 +69,8 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	switch {
 	case info.IsStream:
 		req.Set("Accept", "text/event-stream")
+	case strings.HasSuffix(path, "/encode-vibe"):
+		req.Set("Accept", "application/octet-stream")
 	case strings.HasSuffix(path, "/upscale"):
 		req.Set("Accept", "*/*")
 	default:
@@ -119,7 +121,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	if len(body) > maxResponseBytes {
 		return nil, types.NewError(fmt.Errorf("novelai response exceeds %d bytes", maxResponseBytes), types.ErrorCodeBadResponseBody)
 	}
-	info.UpdateImageCount(int64(countPNGs(body)))
+	reqPath, _, _ := strings.Cut(info.RequestURLPath, "?")
+	if !strings.HasSuffix(reqPath, "/encode-vibe") {
+		info.UpdateImageCount(int64(countPNGs(body)))
+	}
 	service.IOCopyBytesGracefully(c, resp, body)
 	return &dto.Usage{}, nil
 }
@@ -147,9 +152,8 @@ func countPNGs(body []byte) int {
 	return count
 }
 
-// streamResponse relays NovelAI's event stream as it arrives. The stream
-// endpoint is limited to one sample at request validation, so the requested
-// quantity is already the billable one.
+// streamResponse relays NovelAI's event stream as it arrives. The requested
+// n_samples (bounded at request validation) is the billable image count.
 func streamResponse(c *gin.Context, resp *http.Response) *types.NewAPIError {
 	for k, v := range resp.Header {
 		if service.ShouldCopyUpstreamHeader(c, k, v) {

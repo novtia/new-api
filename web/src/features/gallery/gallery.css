@@ -1,0 +1,351 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+/* Scoped archival-paper light / matte-obsidian dark tokens matching the approved gallery mockup. */
+.gallery-shell {
+  --gal-bg: #ffffff;
+  --gal-bar: rgba(255, 255, 255, 0.9);
+  --gal-rail: #f7f7f5;
+  --gal-pop: #ffffff;
+  --gal-field: #f3f3f0;
+  --gal-hover: rgba(17, 18, 26, 0.04);
+  --gal-active: rgba(17, 18, 26, 0.065);
+  --gal-line: rgba(17, 18, 26, 0.085);
+  --gal-line-strong: rgba(17, 18, 26, 0.16);
+  --gal-ink: #12131a;
+  --gal-ink-2: #4b4e5e;
+  --gal-muted: #727585;
+  --gal-accent: #181a28;
+  --gal-accent-ink: #f5f3c2;
+  --gal-accent-dim: rgba(34, 38, 74, 0.65);
+  --gal-accent-soft: rgba(34, 38, 74, 0.075);
+  --gal-weight-ink: #2c3161;
+  --gal-r18: #b42336;
+  --gal-r18-soft: rgba(180, 35, 54, 0.09);
+  --gal-card-ring: #181a28;
+  --gal-shadow-pop:
+    0 20px 56px -8px rgba(17, 18, 26, 0.2), 0 2px 12px rgba(17, 18, 26, 0.08);
+  --gal-backdrop: rgba(17, 18, 26, 0.48);
+  color: var(--gal-ink);
+}
+
+.dark .gallery-shell {
+  --gal-bg: #0a0a0b;
+  --gal-bar: rgba(10, 10, 11, 0.86);
+  --gal-rail: #0f0f11;
+  --gal-pop: #141416;
+  --gal-field: #17171a;
+  --gal-hover: rgba(255, 255, 255, 0.05);
+  --gal-active: rgba(255, 255, 255, 0.085);
+  --gal-line: rgba(255, 255, 255, 0.07);
+  --gal-line-strong: rgba(255, 255, 255, 0.13);
+  --gal-ink: #f1f1f2;
+  --gal-ink-2: #a5a5ad;
+  --gal-muted: #7b7b85;
+  --gal-accent: #e9e7e2;
+  --gal-accent-ink: #0a0a0b;
+  --gal-accent-dim: rgba(233, 231, 226, 0.5);
+  --gal-accent-soft: rgba(255, 255, 255, 0.075);
+  --gal-weight-ink: #ddd2be;
+  --gal-r18: #e56b78;
+  --gal-r18-soft: rgba(229, 107, 120, 0.12);
+  --gal-card-ring: rgba(255, 255, 255, 0.58);
+  --gal-shadow-pop:
+    0 28px 72px -12px rgba(0, 0, 0, 0.88), 0 4px 16px rgba(0, 0, 0, 0.55);
+  --gal-backdrop: rgba(5, 5, 6, 0.78);
+}
+
+/* Hide native far-right scrollbar on desktop gallery; real window scroll drives .gal-side-scrollbar beside the grid */
+@media (min-width: 768px) {
+  html:has(.gallery-shell) {
+    scrollbar-width: none;
+    scrollbar-gutter: auto;
+  }
+  html:has(.gallery-shell)::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.gal-side-scrollbar-thumb {
+  background-color: rgba(17, 18, 26, 0.22);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  transition: background-color 0.15s ease;
+}
+
+.gal-side-scrollbar:hover .gal-side-scrollbar-thumb,
+.gal-side-scrollbar-thumb:active {
+  background-color: rgba(17, 18, 26, 0.44);
+}
+
+.dark .gal-side-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.dark .gal-side-scrollbar:hover .gal-side-scrollbar-thumb,
+.dark .gal-side-scrollbar-thumb:active {
+  background-color: rgba(255, 255, 255, 0.44);
+}
+
+.gal-rail-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(17, 18, 26, 0.24) transparent;
+}
+
+.dark .gal-rail-scroll {
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.gal-rail-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.gal-rail-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.gal-rail-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(17, 18, 26, 0.22);
+  border-radius: 9999px;
+}
+
+.dark .gal-rail-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.2);
+}
+
+.gal-inspector {
+  position: fixed;
+  z-index: 65;
+  min-width: 240px;
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: calc(100vh - 80px);
+  background: var(--gal-pop);
+  border: 1px solid var(--gal-line-strong);
+  border-radius: 5px;
+  box-shadow: var(--gal-shadow-pop);
+  color: var(--gal-ink);
+  transition:
+    opacity 0.13s cubic-bezier(0.2, 0.9, 0.25, 1),
+    transform 0.15s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+.gal-inspector.is-pinned {
+  border-color: var(--gal-accent-dim);
+}
+
+.gal-inspector::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+}
+
+.gal-inspector.side-right::before {
+  left: -18px;
+}
+
+.gal-inspector.side-left::before {
+  right: -18px;
+}
+
+.gal-inspector-caret {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  top: var(--gal-arrow-top, 44px);
+  background: var(--gal-pop);
+  border: 1px solid var(--gal-line-strong);
+  transform: translateY(-50%) rotate(45deg);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.gal-inspector.is-pinned .gal-inspector-caret {
+  border-color: var(--gal-accent-dim);
+}
+
+.gal-inspector.side-right .gal-inspector-caret {
+  left: -5px;
+  border-top: 0;
+  border-right: 0;
+}
+
+.gal-inspector.side-left .gal-inspector-caret {
+  right: -5px;
+  border-bottom: 0;
+  border-left: 0;
+}
+
+.gal-lb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 180;
+  background: var(--gal-backdrop);
+  backdrop-filter: blur(18px) saturate(110%);
+  -webkit-backdrop-filter: blur(18px) saturate(110%);
+  padding: clamp(14px, 2.5vh, 32px) clamp(16px, 3vw, 44px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  will-change: opacity;
+}
+
+.gal-lb-shell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(14px, 2vw, 24px);
+  width: fit-content;
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gal-lb-media {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: calc(100vh - clamp(28px, 5vh, 64px));
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--gal-pop);
+  border: 1px solid var(--gal-line-strong);
+  box-shadow: var(--gal-shadow-pop);
+  transform-origin: center center;
+  will-change: transform, border-radius;
+}
+
+.gal-lb-media:hover {
+  border-color: var(--gal-accent-dim);
+}
+
+.gal-lb-media.is-sized img {
+  width: 100%;
+  height: 100%;
+}
+
+.gal-lb-media img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100vh - clamp(30px, 5vh, 66px));
+  object-fit: contain;
+}
+
+.gal-lb-panel {
+  flex: 0 0 clamp(300px, 26vw, 390px);
+  width: clamp(300px, 26vw, 390px);
+  max-height: calc(100vh - clamp(28px, 5vh, 64px));
+  background: var(--gal-pop);
+  color: var(--gal-ink);
+  border: 1px solid var(--gal-line-strong);
+  border-radius: 8px;
+  box-shadow: var(--gal-shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gal-lb-backdrop,
+  .gal-lb-media,
+  .gal-lb-panel {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.gal-lb-panel:hover {
+  border-color: var(--gal-accent-dim);
+}
+
+.gal-art-card {
+  position: absolute;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--gal-field);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    left 0.22s cubic-bezier(0.2, 0.9, 0.25, 1),
+    top 0.22s cubic-bezier(0.2, 0.9, 0.25, 1),
+    width 0.22s cubic-bezier(0.2, 0.9, 0.25, 1),
+    height 0.22s cubic-bezier(0.2, 0.9, 0.25, 1),
+    box-shadow 0.14s;
+}
+
+.gal-art-card:hover,
+.gal-art-card.is-inspected {
+  box-shadow: 0 0 0 1px var(--gal-card-ring);
+  z-index: 6;
+}
+
+.gal-art-card.is-selected {
+  box-shadow: 0 0 0 1.5px var(--gal-accent);
+}
+
+.gal-art-card.drag-over-before::before,
+.gal-art-card.drag-over-after::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2.5px;
+  background: var(--gal-accent);
+  z-index: 12;
+}
+
+.gal-art-card.drag-over-before::before {
+  left: 0;
+}
+
+.gal-art-card.drag-over-after::after {
+  right: 0;
+}
+
+@media (max-width: 900px) {
+  .gal-lb-backdrop {
+    padding: clamp(10px, 2vw, 16px);
+  }
+  .gal-lb-shell {
+    flex-direction: column;
+    width: 100%;
+    gap: clamp(8px, 1.5vh, 14px);
+    max-height: 100%;
+  }
+  .gal-lb-media {
+    max-height: 100%;
+  }
+  .gal-lb-media img {
+    max-width: 100%;
+    max-height: 50vh;
+  }
+  .gal-lb-panel {
+    flex: 0 1 auto;
+    width: 100%;
+    max-height: 44vh;
+  }
+}

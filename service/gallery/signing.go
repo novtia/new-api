@@ -1,0 +1,55 @@
+package gallery
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+)
+
+func signingKey() []byte {
+	secret := strings.TrimSpace(os.Getenv("GALLERY_SIGNING_SECRET"))
+	if secret == "" {
+		secret = common.SessionSecret
+	}
+	sum := sha256.Sum256([]byte("new-api:gallery-media-v1:" + secret))
+	return sum[:]
+}
+
+func computeMediaMAC(artworkID int, variant string, expUnix int64) []byte {
+	mac := hmac.New(sha256.New, signingKey())
+	_, _ = fmt.Fprintf(mac, "%d:%s:%d", artworkID, variant, expUnix)
+	return mac.Sum(nil)
+}
+
+func SignMediaURL(artworkID int, variant string, isPrivate bool) string {
+	base := fmt.Sprintf("/api/gallery-media/%d/%s", artworkID, variant)
+	if !isPrivate {
+		return base
+	}
+	exp := time.Now().Unix() + DefaultSignedURLTTLSec
+	sig := hex.EncodeToString(computeMediaMAC(artworkID, variant, exp))
+	return fmt.Sprintf("%s?exp=%d&sig=%s", base, exp, sig)
+}
+
+func VerifyMediaSignature(artworkID int, variant, expRaw, sigRaw string) bool {
+	if artworkID <= 0 || expRaw == "" || sigRaw == "" {
+		return false
+	}
+	exp, err := strconv.ParseInt(expRaw, 10, 64)
+	if err != nil || exp < time.Now().Unix() {
+		return false
+	}
+	got, err := hex.DecodeString(sigRaw)
+	if err != nil || len(got) != sha256.Size {
+		return false
+	}
+	expected := computeMediaMAC(artworkID, variant, exp)
+	return hmac.Equal(got, expected)
+}

@@ -1,301 +1,868 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="llm" data-mode="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<title>API Key 余额自查</title>
+<title>moyan.ink — API Key 领取与余额查询</title>
+<script>
+(function () {
+  try {
+    var path = location.pathname || "";
+    var t = path.indexOf("/balance/novelai") === 0 ? "novelai" : "llm";
+    if (path.indexOf("/balance/novelai") !== 0 && path.indexOf("/balance/llm") !== 0) {
+      var q = new URLSearchParams(location.search).get("theme");
+      if (q === "novelai" || q === "llm") t = q;
+    }
+    var m = localStorage.getItem("moyan_balance_mode_" + t);
+    if (m !== "dark" && m !== "light") m = "light";
+    document.documentElement.setAttribute("data-theme", t);
+    document.documentElement.setAttribute("data-mode", m);
+  } catch (e) {}
+})();
+</script>
 <style>
   :root {
-    --bg: #f3f6fb;
-    --card: #fff;
-    --text: #172033;
-    --muted: #6b7690;
-    --line: #dde3ee;
-    --primary: #2563d8;
-    --primary-dark: #1e4fb0;
-    --warn-bg: #fff5ea;
-    --warn-line: #f0b06a;
-    --warn-text: #8a3b0a;
-    --danger: #c62828;
-    --ok: #1b7f4b;
+    --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Consolas, monospace;
+    --discord: #4e5be6;
+    --discord-hover: #404cd4;
   }
-  * { box-sizing: border-box; }
+
+  /* ==================== LLM · LIGHT (Archival Swiss Console) ==================== */
+  [data-theme="llm"][data-mode="light"] {
+    --bg: #ffffff;
+    --rail: #f7f7f5;
+    --surface: #fafafa;
+    --hover: #f2f2ef;
+    --line: #e4e4e0;
+    --line-strong: #c8c8c2;
+    --ink: #111111;
+    --ink-2: #4a4a45;
+    --muted: #666660;
+    --accent: #111111;
+    --accent-hover: #2d2d2d;
+    --accent-ink: #ffffff;
+    --accent-mark: #0b57d0;
+    --bar: #111111;
+    --bar-track: #e6e6e2;
+    --ok: #166534;
+    --warn-bg: #f9f6ee;
+    --warn-ink: #7c4a03;
+    --err: #b42318;
+    --err-bg: #fdf3f2;
+    --code-bg: #141414;
+    --code-ink: #ececec;
+    --code-dim: #969696;
+    --code-key: #e5e5e5;
+    --display-weight: 600;
+    --display-track: -0.035em;
+    --r: 4px;
+    --r-btn: 4px;
+  }
+
+  /* ==================== LLM · DARK (Matte Carbon) ==================== */
+  [data-theme="llm"][data-mode="dark"] {
+    --bg: #0c0c0c;
+    --rail: #121212;
+    --surface: #151515;
+    --hover: #1c1c1c;
+    --line: #252525;
+    --line-strong: #3a3a3a;
+    --ink: #f4f4f4;
+    --ink-2: #c6c6c6;
+    --muted: #9a9a9a;
+    --accent: #f4f4f4;
+    --accent-hover: #dedede;
+    --accent-ink: #0c0c0c;
+    --accent-mark: #8ab4f8;
+    --bar: #f4f4f4;
+    --bar-track: #2a2a2a;
+    --ok: #4ade80;
+    --warn-bg: #1d180e;
+    --warn-ink: #f2c879;
+    --err: #f87171;
+    --err-bg: #1e1212;
+    --code-bg: #070707;
+    --code-ink: #e8e8e8;
+    --code-dim: #8a8a8a;
+    --code-key: #f4f4f4;
+    --display-weight: 600;
+    --display-track: -0.035em;
+    --r: 4px;
+    --r-btn: 4px;
+  }
+
+  /* ==================== NOVELAI · DARK (Authentic novelai.net Studio) ==================== */
+  [data-theme="novelai"][data-mode="dark"] {
+    --bg: #0f1121;
+    --rail: #14172c;
+    --surface: #1a1d35;
+    --hover: #212543;
+    --line: #252946;
+    --line-strong: #363c66;
+    --ink: #f3f4f8;
+    --ink-2: #c5c9df;
+    --muted: #8e94b8;
+    --accent: #f5f3c2;
+    --accent-hover: #fbf9da;
+    --accent-ink: #0f1121;
+    --accent-mark: #f5f3c2;
+    --bar: #f5f3c2;
+    --bar-track: #262a48;
+    --ok: #6ee7b7;
+    --warn-bg: #171a30;
+    --warn-ink: #e8cf86;
+    --err: #f47b8b;
+    --err-bg: #261828;
+    --code-bg: #0a0b16;
+    --code-ink: #eff0f7;
+    --code-dim: #7f85a8;
+    --code-key: #f5f3c2;
+    --display-weight: 700;
+    --display-track: -0.03em;
+    --r: 4px;
+    --r-btn: 4px;
+  }
+
+  /* ==================== NOVELAI · LIGHT (Clean Cool Atelier) ==================== */
+  [data-theme="novelai"][data-mode="light"] {
+    --bg: #ffffff;
+    --rail: #f4f5fa;
+    --surface: #f7f8fc;
+    --hover: #eceef7;
+    --line: #e2e5f0;
+    --line-strong: #c6cce0;
+    --ink: #13152c;
+    --ink-2: #414563;
+    --muted: #62678a;
+    --accent: #13152c;
+    --accent-hover: #24284e;
+    --accent-ink: #f5f3c2;
+    --accent-mark: #393e7a;
+    --bar: #2d3261;
+    --bar-track: #e0e3ef;
+    --ok: #15734d;
+    --warn-bg: #f6f4ec;
+    --warn-ink: #6f5612;
+    --err: #b42336;
+    --err-bg: #fdf1f3;
+    --code-bg: #13152c;
+    --code-ink: #f1f2f8;
+    --code-dim: #9298ba;
+    --code-key: #f5f3c2;
+    --display-weight: 700;
+    --display-track: -0.03em;
+    --r: 4px;
+    --r-btn: 4px;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
   body {
     margin: 0;
-    padding: 40px 16px 64px;
+    min-height: 100vh;
     background: var(--bg);
-    color: var(--text);
-    font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink);
+    font: 14px/1.6 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
   }
-  .card {
-    max-width: 840px;
+  a { color: var(--accent-mark); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  a:hover { opacity: 0.8; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 0; padding: 0; }
+  :focus-visible { outline: 2px solid var(--accent-mark); outline-offset: 2px; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .num { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
+
+  /* ==================== MASTHEAD ==================== */
+  .masthead {
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+  [data-theme="novelai"] .masthead {
+    border-top: 2px solid var(--accent-mark);
+  }
+  .masthead-inner {
+    max-width: 1200px;
     margin: 0 auto;
-    padding: 32px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    box-shadow: 0 12px 40px rgba(30, 50, 90, .08);
+    height: 58px;
+    padding: 0 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
   }
-  h1 { margin: 0 0 6px; font-size: 26px; }
-  h2 { margin: 28px 0 12px; font-size: 16px; }
-  .sub { margin: 0 0 20px; color: var(--muted); }
+  .wordmark {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    white-space: nowrap;
+  }
+  .wordmark-main { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
+  .wordmark-sep { color: var(--line-strong); }
+  .wordmark-sub { font-size: 13px; color: var(--muted); }
+
+  .nav-controls {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+  }
+  .nav-sep { width: 1px; height: 14px; background: var(--line); }
+  .mode-btn { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .mode-btn:hover { color: var(--ink); }
+  .pool-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: var(--ok);
+    white-space: nowrap;
+  }
+  .pool-status.off { color: var(--err); }
+  .pool-status.muted { color: var(--muted); }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  /* ==================== NOTICE BAR ==================== */
   .notice {
-    display: none;
-    margin-bottom: 20px;
-    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
     background: var(--warn-bg);
-    border: 1px solid var(--warn-line);
-    border-left: 4px solid #e0701a;
-    border-radius: 8px;
-    color: var(--warn-text);
+    color: var(--warn-ink);
   }
-  .notice.show { display: block; }
-  .notice strong { display: block; margin-bottom: 4px; font-size: 15px; }
-  label.field { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
-  .input-row { display: flex; gap: 8px; }
-  input[type=text], input[type=password] {
+  .notice-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 9px 32px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 13px;
+  }
+  .notice-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    margin-right: 10px;
+    text-transform: uppercase;
+  }
+  .notice-title { font-weight: 600; margin-right: 8px; }
+  .notice-dismiss { font-size: 12px; color: inherit; opacity: 0.72; white-space: nowrap; }
+  .notice-dismiss:hover { opacity: 1; }
+
+  /* ==================== MAIN EDITORIAL WORKSPACE ==================== */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(32px, 1fr) minmax(0, 668px) minmax(300px, 468px) minmax(32px, 1fr);
+    border-bottom: 1px solid var(--line);
+  }
+  .workspace::after {
+    content: "";
+    grid-column: 4;
+    grid-row: 1;
+    background: var(--rail);
+  }
+  .primary-col {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 48px 52px 52px 0;
+    border-right: 1px solid var(--line);
+    min-width: 0;
+  }
+  .rail-col {
+    grid-column: 3;
+    grid-row: 1;
+    padding: 48px 0 52px 44px;
+    background: var(--rail);
+    min-width: 0;
+  }
+
+  .page {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 32px;
+  }
+
+  .title-block { margin-bottom: 36px; }
+  .display-title {
+    margin: 0 0 12px;
+    font-size: clamp(30px, 3.6vw, 42px);
+    font-weight: var(--display-weight);
+    letter-spacing: var(--display-track);
+    line-height: 1.16;
+  }
+  .display-lead {
+    margin: 0;
+    max-width: 520px;
+    font-size: 15px;
+    line-height: 1.65;
+    color: var(--ink-2);
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 10px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  .sec-title {
+    margin: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .sec-idx { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); font-weight: 500; }
+  .sec-meta { font-size: 12px; color: var(--muted); text-align: right; }
+  .sec-meta.ok { color: var(--ok); }
+  .sec-meta.err { color: var(--err); }
+
+  .terms {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    padding: 16px 0 28px;
+    border-top: 1px solid var(--line);
+  }
+  .term-k { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
+  .term-v { font-size: 14px; font-weight: 600; }
+
+  .flow-first { margin-top: 8px; }
+  .prose-rules {
+    margin: 0 0 18px;
+    padding-left: 18px;
+    color: var(--ink-2);
+    font-size: 13.5px;
+    line-height: 1.8;
+  }
+  .prose-rules li::marker { color: var(--muted); }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 20px;
+    border-radius: var(--r-btn);
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
+  }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: var(--accent-ink); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-discord { background: var(--discord); color: #ffffff; }
+  .btn-discord:hover:not(:disabled) { background: var(--discord-hover); }
+  .text-act {
+    font-size: 12.5px;
+    color: var(--accent-mark);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+  .text-act:hover { opacity: 0.78; }
+  .text-act.danger { color: var(--err); }
+
+  /* Unified single API Key control */
+  .query-row { display: flex; gap: 8px; align-items: stretch; }
+  .input-wrap {
     flex: 1;
     min-width: 0;
-    padding: 12px 14px;
-    font: inherit;
-    font-size: 15px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    display: flex;
+    align-items: stretch;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r);
+    background: var(--bg);
+  }
+  .input-wrap:focus-within {
+    border-color: var(--accent-mark);
+    box-shadow: 0 0 0 1px var(--accent-mark);
+  }
+  .input-wrap input {
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+    padding: 0 12px;
+    border: 0;
+    background: transparent;
+    font-size: 13.5px;
     outline: none;
   }
-  input[type=text]:focus, input[type=password]:focus {
-    border-color: var(--primary);
-    box-shadow: 0 0 0 3px rgba(37, 99, 216, .15);
+  .input-wrap input::placeholder { color: var(--muted); }
+  .key-display {
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    font-size: 13.5px;
+    background: var(--surface);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: all;
   }
-  .ghost {
-    padding: 0 14px;
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 8px;
+  .input-inline-btn {
+    padding: 0 12px;
+    border-left: 1px solid var(--line);
+    font-size: 12px;
     color: var(--muted);
-    cursor: pointer;
-    font: inherit;
+    white-space: nowrap;
   }
-  .check { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; }
-  .hint { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
-  button.primary {
-    width: 100%;
-    margin-top: 18px;
-    padding: 13px;
-    background: var(--primary);
-    border: 0;
-    border-radius: 8px;
-    color: #fff;
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
+  .input-inline-btn:hover { color: var(--ink); background: var(--hover); }
+
+  .key-sub-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    flex-wrap: wrap;
+    margin-top: 12px;
   }
-  button.primary:hover:not(:disabled) { background: var(--primary-dark); }
-  button.primary:disabled { opacity: .6; cursor: wait; }
-  .error {
-    display: none;
-    margin-top: 16px;
+  .check-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+  }
+  .check-line input { accent-color: var(--accent-mark); width: 14px; height: 14px; margin: 0; }
+  .key-sub-ops { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .footnote { margin: 10px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+
+  .claim-block {
+    margin-top: 28px;
+    padding-top: 22px;
+    border-top: 1px solid var(--line);
+  }
+  .claim-block-label { font-size: 13px; font-weight: 600; margin-bottom: 10px; }
+  .claim-actions-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  #turnstile { margin-bottom: 12px; min-height: 0; }
+
+  .inline-msg {
+    margin-top: 12px;
     padding: 10px 14px;
-    background: #fdecea;
-    border: 1px solid #f3b8b3;
-    border-radius: 8px;
-    color: var(--danger);
+    border-left: 2px solid var(--err);
+    background: var(--err-bg);
+    color: var(--err);
+    font-size: 13px;
+    line-height: 1.6;
   }
-  .error.show { display: block; }
-  .verify { display: none; margin-top: 12px; padding: 12px 14px; background: #f1f7ff; border: 1px solid #c9dcf7; border-radius: 8px; }
-  .verify p { margin: 0 0 8px; }
-  #result { display: none; }
-  #result.show { display: block; }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-  .stat {
+  .inline-msg.ok {
+    border-left-color: var(--ok);
+    background: var(--surface);
+    color: var(--ok);
+  }
+  .verify-strip {
+    margin-top: 12px;
     padding: 14px 16px;
-    background: #f7f9fd;
+    border: 1px dashed var(--line-strong);
+    background: var(--surface);
+    font-size: 13px;
+  }
+  .verify-strip p { margin: 0 0 10px; color: var(--ink-2); }
+
+  /* ==================== RIGHT REFERENCE RAIL ==================== */
+  .base-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 20px;
+  }
+  .base-label { font-size: 11px; color: var(--muted); font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.05em; }
+  .base-val { font-size: 13.5px; font-weight: 600; word-break: break-all; }
+
+  .underline-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 14px;
+  }
+  .u-tab {
+    position: relative;
+    padding: 0 0 9px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .u-tab:hover { color: var(--ink); }
+  .u-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; }
+  .u-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 2px;
+    background: var(--accent-mark);
+  }
+
+  .code-panel {
+    position: relative;
+    background: var(--code-bg);
+    color: var(--code-ink);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--r);
+    padding: 16px 60px 16px 18px;
+    font-size: 12px;
+    line-height: 1.7;
+    overflow-x: auto;
   }
-  .stat .k { color: var(--muted); font-size: 12px; }
-  .stat .v { margin-top: 2px; font-size: 22px; font-weight: 700; word-break: break-all; }
-  .stat .v.ok { color: var(--ok); }
-  .stat .v.bad { color: var(--danger); }
-  dl.meta { display: grid; grid-template-columns: 130px 1fr; gap: 8px 12px; margin: 0; }
-  dl.meta dt { color: var(--muted); }
-  dl.meta dd { margin: 0; word-break: break-all; }
-  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tag { padding: 1px 8px; background: #eef3ff; border-radius: 999px; font-size: 12px; color: #2f4a8a; }
-  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .code-panel pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
+  .code-panel .k { color: var(--code-key); font-weight: 600; }
+  .code-panel .d { color: var(--code-dim); }
+  .code-copy {
+    position: absolute;
+    top: 10px; right: 12px;
+    font-size: 11px;
+    font-family: var(--font-sans);
+    color: var(--code-dim);
+  }
+  .code-copy:hover { color: var(--code-ink); }
+
+  .spec-list { margin: 28px 0 0; }
+  .spec-list-title {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 4px;
+  }
+  .kv-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .kv-row:last-child { border-bottom: 0; }
+  .kv-k { color: var(--muted); white-space: nowrap; }
+  .kv-v { text-align: right; font-weight: 500; word-break: break-all; }
+
+  /* ==================== REPORT / LEDGER SECTION ==================== */
+  .report { padding: 44px 0 56px; }
+  .report-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .report-title-wrap { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .report-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: var(--display-track); }
+  .report-kind { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+  .report-time { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+
+  .ledger-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-bottom: 1px solid var(--line);
+  }
+  .ledger-cell { padding: 26px 24px 24px; border-right: 1px solid var(--line); }
+  .ledger-cell:first-child { padding-left: 0; }
+  .ledger-cell:last-child { border-right: 0; padding-right: 0; }
+  .ledger-k { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .ledger-v { font-size: clamp(24px, 2.5vw, 31px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.1; margin-bottom: 8px; word-break: break-all; }
+  .ledger-v.ok { color: var(--ok); }
+  .ledger-v.bad { color: var(--err); }
+  .ledger-sub { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+  .hairline-bar { height: 2px; background: var(--bar-track); width: 100%; overflow: hidden; }
+  .hairline-bar > span { display: block; height: 100%; background: var(--bar); }
+
+  .meta-block {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 48px;
+    padding: 28px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .meta-dl { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px 16px; margin: 0; font-size: 13px; }
+  .meta-dl dt { color: var(--muted); }
+  .meta-dl dd { margin: 0; word-break: break-word; }
+  .models-heading { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .model-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12.5px; line-height: 1.7; }
+
+  .logs-block { padding-top: 32px; }
+  .logs-toolbar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .period-inline { display: flex; align-items: baseline; gap: 28px; flex-wrap: wrap; font-size: 13px; }
+  .period-inline .pk { color: var(--muted); margin-right: 6px; font-size: 12px; }
+  .period-inline .pv { font-weight: 600; font-size: 14px; }
+
+  .table-scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
-  th, td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--line); }
-  th:first-child, td:first-child { text-align: left; }
-  th { background: #f7f9fd; font-weight: 600; color: var(--muted); }
-  tr:last-child td { border-bottom: 0; }
-  .claim {
-    display: none;
-    margin-bottom: 24px;
-    padding: 18px 20px;
-    background: #f1f7ff;
-    border: 1px solid #c9dcf7;
-    border-radius: 10px;
+  th, td { padding: 12px 14px; text-align: right; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  th { font-size: 11.5px; font-weight: 600; color: var(--muted); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-strong); }
+  tbody tr:hover td { background: var(--hover); }
+  .cost-bar-wrap { display: inline-flex; align-items: center; gap: 10px; }
+  .cost-bar { width: 56px; height: 2px; background: var(--bar-track); }
+  .cost-bar > span { display: block; height: 100%; background: var(--bar); }
+  .empty-row { padding: 40px 0; text-align: center; color: var(--muted); border-bottom: 1px solid var(--line); font-size: 13px; }
+
+  /* ==================== FOOTER ==================== */
+  .site-footer {
+    border-top: 1px solid var(--line);
+    padding: 20px 0 36px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--muted);
   }
-  .claim.show { display: block; }
-  .claim h2 { margin: 0 0 6px; }
-  .claim p { margin: 4px 0; }
-  .claim .rules { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
-  #turnstile { margin-top: 12px; min-height: 0; }
-  button.discord { background: #5865f2; }
-  button.discord:hover:not(:disabled) { background: #4752c4; }
-  .claim .msg { display: none; margin-top: 12px; padding: 9px 12px; border-radius: 8px; }
-  .claim .msg.show { display: block; }
-  .claim .msg.err { background: #fdecea; border: 1px solid #f3b8b3; color: var(--danger); }
-  .claim .msg.ok { background: #eaf7f0; border: 1px solid #b6e0c9; color: var(--ok); }
-  .keybox { display: none; margin-top: 14px; }
-  .keybox.show { display: block; }
-  .keybox code {
-    display: block;
-    padding: 12px 14px;
-    background: #fff;
-    border: 1px dashed #8fb0e6;
-    border-radius: 8px;
-    font: 13px/1.5 ui-monospace, Consolas, monospace;
-    word-break: break-all;
-    user-select: all;
+  .footer-right { display: flex; align-items: center; gap: 20px; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    padding: 8px 14px;
+    border-radius: var(--r);
+    background: var(--ink);
+    color: var(--bg);
+    font-size: 12.5px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s;
+    z-index: 60;
   }
-  .keybox .row, .endpoint .row { display: flex; gap: 8px; margin-top: 8px; }
-  .keybox .row button, .endpoint .row button { flex: 1; padding: 9px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; font: inherit; }
-  .endpoint { margin-top: 12px; }
-  .endpoint code.addr {
-    display: block;
-    margin-top: 6px;
-    padding: 10px 12px;
-    background: #fff;
-    border: 1px dashed #8fb0e6;
-    border-radius: 8px;
-    font: 13px/1.5 ui-monospace, Consolas, monospace;
-    word-break: break-all;
-    user-select: all;
+  .toast.show { opacity: 1; }
+
+  /* ==================== RESPONSIVE ==================== */
+  @media (max-width: 960px) {
+    .masthead-inner, .notice-inner, .page { padding-left: 20px; padding-right: 20px; }
+    .workspace { display: block; padding: 0 20px; }
+    .workspace::after { display: none; }
+    .primary-col { padding: 32px 0; border-right: 0; border-bottom: 1px solid var(--line); }
+    .rail-col { padding: 32px 0; background: transparent; }
+    .ledger-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ledger-cell { padding: 20px 16px 20px 0; border-right: 0; border-bottom: 1px solid var(--line); }
+    .ledger-cell:nth-child(even) { padding-left: 16px; border-left: 1px solid var(--line); padding-right: 0; }
+    .ledger-cell:nth-last-child(-n+2) { border-bottom: 0; }
+    .meta-block { grid-template-columns: 1fr; gap: 24px; }
   }
-  .endpoint .paths { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
-  .endpoint .paths code { font-family: ui-monospace, Consolas, monospace; color: var(--text); }
-  .note { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
-  .foot { margin-top: 22px; color: var(--muted); font-size: 12px; }
   @media (max-width: 600px) {
-    .card { padding: 20px; }
-    .grid { grid-template-columns: 1fr; }
-    dl.meta { grid-template-columns: 1fr; gap: 0; }
-    dl.meta dt { margin-top: 8px; }
+    .pool-status, .wordmark-sep, .wordmark-sub { display: none; }
+    .nav-controls { gap: 14px; }
+    .terms { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .query-row { flex-direction: column; }
+    .ledger-row { grid-template-columns: 1fr; }
+    .ledger-cell, .ledger-cell:nth-child(even) { padding: 18px 0; border-left: 0; border-bottom: 1px solid var(--line); }
+    .ledger-cell:last-child { border-bottom: 0; }
+    .meta-dl { grid-template-columns: 1fr; gap: 2px; }
+    .meta-dl dt { margin-top: 8px; font-size: 12px; }
   }
 </style>
 </head>
 <body>
-<main class="card">
-  <h1>API Key 余额自查</h1>
-  <p class="sub">输入你拿到的 Key，查询剩余额度、有效期、可用模型和调用记录。</p>
 
-  <!-- 公告：留空则不显示；需要时改下面两行 -->
-  <div class="notice" id="notice"><strong id="noticeTitle"></strong><span id="noticeBody"></span></div>
-
-  <section class="claim" id="claim">
-    <h2>领取公益 Key</h2>
-    <p>用 Discord 登录即可免费领取一把自己的 Key。每个 Discord 账号只能有一把，丢失后重新登录可找回。</p>
-    <ul class="rules">
-      <li>需要是 odysseia 服务器成员（<a href="https://discord.gg/odysseia" target="_blank" rel="noopener">discord.gg/odysseia</a>），账号注册满 7 天、入群满 3 天。</li>
-      <li>每把 Key 每天最多使用 <span id="claimCap">$10</span>（北京时间 0 点重置），短时间内用量过快会被临时限制。</li>
-      <li>每把 Key 同时只能有 1 个请求。上一个还没返回时再发会失败，请等它结束后再发下一次。</li>
-      <li>额度来自公益池，池子用完后所有公益 Key 会暂停。请勿转卖或滥用，违规账号会被封禁。</li>
-    </ul>
-    <div class="endpoint">
-      <p>接口地址（兼容 OpenAI、Claude）。客户端的 Base URL 填下面这一行，API Key 填领取到的 Key。</p>
-      <code class="addr" id="apiBase"></code>
-      <div class="row"><button type="button" id="copyApi">复制接口地址</button></div>
-      <ul class="paths">
-        <li>对话：<code id="apiChat"></code></li>
-        <li>Claude：<code id="apiClaude"></code></li>
-        <li>请求头：<code>Authorization: Bearer</code> 加上你的 Key</li>
-      </ul>
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="wordmark">
+      <span class="wordmark-main">moyan.ink</span>
+      <span class="wordmark-sep">/</span>
+      <span class="wordmark-sub" id="brandSub">公益 API</span>
     </div>
-    <div id="turnstile"></div>
-    <button class="primary discord" id="claimBtn" type="button">用 Discord 登录并领取</button>
-    <div class="msg" id="claimMsg"></div>
-    <div class="keybox" id="keybox">
-      <code id="claimedKey"></code>
-      <div class="row">
-        <button type="button" id="copyKey">复制 Key</button>
-        <button type="button" id="useKey">用它查询余额</button>
-        <button type="button" id="forgetKey">清除本机记录</button>
+
+    <div class="nav-controls">
+      <span class="pool-status muted" id="poolStatus"><span class="status-dot" aria-hidden="true"></span><span id="poolStatusText">检测中</span></span>
+      <span class="nav-sep" aria-hidden="true"></span>
+      <button class="mode-btn" type="button" id="btnMode">暗色</button>
+    </div>
+  </div>
+</header>
+
+<div class="notice hidden" id="notice" role="status">
+  <div class="notice-inner">
+    <div><span class="notice-label">Notice</span><strong class="notice-title" id="noticeTitle"></strong><span id="noticeBody"></span></div>
+    <button class="notice-dismiss" type="button" id="noticeClose">关闭</button>
+  </div>
+</div>
+
+<section class="workspace">
+  <!-- PRIMARY COLUMN: HEADING + UNIFIED API KEY -->
+  <div class="primary-col">
+    <div class="title-block">
+      <h1 class="display-title" id="pageTitle">LLM 公益密钥</h1>
+      <p class="display-lead" id="pageLead">通过 Discord 领取独立每日限额密钥，兼容 OpenAI 与 Claude 协议，直接查询余额、限速与调用明细。</p>
+    </div>
+
+    <div class="terms" id="termsStrip"></div>
+
+    <!-- 01 Unified API Key (Claim + Display + Query in ONE place) -->
+    <section class="flow-first" aria-labelledby="keyHeading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="keyHeading"><span class="sec-idx">01</span>API Key</h2>
+        <span class="sec-meta" id="keySecMeta">Discord OAuth</span>
       </div>
-      <p class="note" id="keyNote"></p>
-    </div>
-  </section>
 
-  <form id="form" autocomplete="off">
-    <label class="field" for="key">API Key</label>
-    <div class="input-row">
-      <input id="key" type="password" placeholder="粘贴 sk-..." spellcheck="false" autocomplete="off" autocapitalize="off">
-      <button type="button" class="ghost" id="toggle">显示</button>
-    </div>
-    <label class="check"><input type="checkbox" id="withLogs"> 同时查询调用记录和模型统计</label>
-    <p class="hint">查询直接发往本站接口。手动粘贴查询的 Key 不会写入网址、浏览器存储或页面缓存，提交后输入框会自动清空。</p>
-    <button class="primary" id="submit" type="submit">查询剩余额度</button>
-  </form>
+      <!-- Saved claimed key bar -->
+      <div id="savedBarWrap" class="hidden">
+        <div class="query-row">
+          <div class="input-wrap">
+            <code class="key-display mono" id="claimedKeyDisplay"></code>
+            <button type="button" class="input-inline-btn" id="revealSavedBtn">显示</button>
+            <button type="button" class="input-inline-btn" id="copySavedBtn">复制</button>
+          </div>
+          <button type="button" class="btn btn-primary" id="refreshSavedBtn">刷新额度</button>
+        </div>
+        <div class="key-sub-row">
+          <label class="check-line">
+            <input type="checkbox" id="withLogsSaved" checked>
+            <span>同时查询调用记录和模型统计</span>
+          </label>
+          <div class="key-sub-ops">
+            <button type="button" class="text-act" id="otherKeyBtn">查询其他 Key</button>
+            <button type="button" class="text-act danger" id="forgetKeyBtn">清除本机记录</button>
+          </div>
+        </div>
+        <p class="footnote" id="savedNote"></p>
+      </div>
 
-  <div class="error" id="error"></div>
-  <div class="verify" id="verifyBox">
-    <p>请完成人机验证，通过后会自动继续刚才的查询。</p>
-    <div id="verifyTurnstile"></div>
+      <!-- Manual query bar -->
+      <form id="queryForm" autocomplete="off">
+        <div class="query-row">
+          <div class="input-wrap">
+            <input id="keyInput" class="mono" type="password" placeholder="已有 Key？粘贴 sk-..." spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="API Key">
+            <button type="button" class="input-inline-btn" id="toggleKeyBtn">显示</button>
+          </div>
+          <button type="submit" class="btn btn-primary" id="queryBtn">查询</button>
+        </div>
+        <div class="key-sub-row">
+          <label class="check-line">
+            <input type="checkbox" id="withLogsManual" checked>
+            <span>同时查询调用记录和模型统计</span>
+          </label>
+          <button type="button" class="text-act hidden" id="backMineBtn">返回已领 Key</button>
+        </div>
+        <p class="footnote">手动粘贴查询的 Key 仅停留在内存中，不写入网址、本地存储或页面缓存，提交后输入框自动清空。</p>
+      </form>
+
+      <div class="inline-msg hidden" id="queryError" role="alert"></div>
+      <div class="verify-strip hidden" id="verifyBox">
+        <p>请完成人机验证，通过后会自动继续刚才的查询。</p>
+        <div id="verifyTurnstile"></div>
+      </div>
+
+      <!-- Persistent claim block so Turnstile iframe is never torn down -->
+      <div class="claim-block hidden" id="claimBlock">
+        <div class="claim-block-label" id="claimBlockLabel">还没有 Key？免费领取一把</div>
+        <ul class="prose-rules" id="claimRules"></ul>
+        <div id="turnstile"></div>
+        <div class="claim-actions-row">
+          <button type="button" class="btn btn-discord" id="claimBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+            <span id="claimBtnText">用 Discord 登录并领取</span>
+          </button>
+        </div>
+        <div class="inline-msg hidden" id="claimMsg" role="status"></div>
+      </div>
+    </section>
   </div>
 
-  <section id="result">
-    <h2>额度（单位：美元 USD）</h2>
-    <div class="grid">
-      <div class="stat"><div class="k" id="kTotal">总额度</div><div class="v" id="total">—</div></div>
-      <div class="stat"><div class="k" id="kUsed">已使用</div><div class="v" id="used">—</div></div>
-      <div class="stat"><div class="k" id="kRemain">剩余额度</div><div class="v" id="remain">—</div></div>
+  <!-- RIGHT REFERENCE RAIL: ENDPOINTS + SPECS -->
+  <aside class="rail-col" aria-label="接口接入说明">
+    <div class="sec-head">
+      <h2 class="sec-title"><span class="sec-idx">02</span>接入说明</h2>
+      <span class="sec-meta" id="compatMeta"></span>
     </div>
 
-    <h2>Key 信息</h2>
-    <dl class="meta">
-      <dt>名称</dt><dd id="name">—</dd>
-      <dt>到期时间</dt><dd id="expires">—</dd>
-      <dt class="ppRow" style="display:none">额度重置</dt><dd class="ppRow" id="ppReset" style="display:none">—</dd>
-      <dt class="ppRow" style="display:none">近 1 小时</dt><dd class="ppRow" id="ppHour" style="display:none">—</dd>
-      <dt class="ppRow" style="display:none">今日请求次数</dt><dd class="ppRow" id="ppCount" style="display:none">—</dd>
-      <dt class="ppRow" style="display:none">今日图片张数</dt><dd class="ppRow" id="ppImages" style="display:none">—</dd>
-      <dt class="ppRow" style="display:none">公益池状态</dt><dd class="ppRow" id="ppPool" style="display:none">—</dd>
-      <dt>可用模型</dt><dd id="models">—</dd>
-      <dt>查询时间</dt><dd id="queried">—</dd>
-    </dl>
-
-    <div id="logsBox" style="display:none">
-      <h2>近期消耗</h2>
-      <div class="grid">
-        <div class="stat"><div class="k">今天</div><div class="v" id="costToday">—</div></div>
-        <div class="stat"><div class="k">近 7 天</div><div class="v" id="cost7">—</div></div>
-        <div class="stat"><div class="k">近 30 天</div><div class="v" id="cost30">—</div></div>
+    <div class="base-row">
+      <div>
+        <div class="base-label">Base URL</div>
+        <div class="base-val mono" id="baseUrl"></div>
       </div>
-      <p class="note" id="logsNote"></p>
+      <button type="button" class="text-act" id="copyBaseBtn">复制</button>
+    </div>
 
-      <h2>按模型汇总</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>模型</th><th>调用次数</th><th>输入 Token</th><th>输出 Token</th><th>费用 USD</th></tr></thead>
-          <tbody id="byModel"></tbody>
-        </table>
-      </div>
+    <div class="underline-tabs" role="tablist" id="epTabs" aria-label="接口示例"></div>
+    <div class="code-panel mono">
+      <button type="button" class="code-copy" id="copyEpBtn">复制</button>
+      <pre id="epCode"></pre>
+    </div>
 
-      <h2>最近调用</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>时间</th><th>模型</th><th>输入</th><th>输出</th><th>耗时</th><th>费用 USD</th></tr></thead>
-          <tbody id="recent"></tbody>
-        </table>
+    <div class="spec-list" id="railSpec"></div>
+  </aside>
+</section>
+
+<main class="page">
+  <section class="report hidden" id="reportSection" aria-label="查询结果">
+    <div class="report-head">
+      <div class="report-title-wrap">
+        <h2 class="report-title" id="reportTitle">额度概览</h2>
+        <span class="report-kind" id="reportKind"></span>
       </div>
-      <p class="note">仅显示最近 50 条；统计范围为系统保留的最近调用记录。</p>
+      <span class="report-time" id="reportTime">—</span>
+    </div>
+
+    <div class="ledger-row" id="ledgerRow"></div>
+
+    <div class="meta-block">
+      <dl class="meta-dl" id="metaDl"></dl>
+      <div>
+        <div class="models-heading">可用模型</div>
+        <ul class="model-list mono" id="modelList"></ul>
+        <p class="footnote" id="modelsNote"></p>
+      </div>
+    </div>
+
+    <div class="logs-block hidden" id="logsBlock">
+      <div class="logs-toolbar">
+        <div class="period-inline" id="periodInline"></div>
+        <div class="underline-tabs" role="tablist" style="margin:0;border-bottom:0;">
+          <button class="u-tab" role="tab" type="button" id="logTabModel" aria-selected="true">按模型汇总</button>
+          <button class="u-tab" role="tab" type="button" id="logTabRecent" aria-selected="false">最近调用 (50)</button>
+        </div>
+      </div>
+      <div class="table-scroll" id="logsMount"></div>
+      <p class="footnote" id="logsNote"></p>
     </div>
   </section>
 
-  <p class="foot">费用按本站计价实时折算，调用记录可能有数秒延迟。</p>
+  <footer class="site-footer">
+    <span>费用按本站计价实时折算，调用记录可能有数秒延迟。</span>
+    <div class="footer-right">
+      <a href="https://discord.gg/odysseia" target="_blank" rel="noopener">odysseia</a>
+    </div>
+  </footer>
 </main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
@@ -304,212 +871,21 @@
   var NOTICE_BODY  = "";   // 例如："Key 额度用完后将无法继续调用，请及时联系管理员。"
   // ======================
 
-  var $ = function (id) { return document.getElementById(id); };
-  var quotaPerUnit = 500000;
-  var apiBase = location.origin && location.origin !== "null" ? location.origin + "/v1" : "";
-  if (apiBase) {
-    $("apiBase").textContent = apiBase;
-    $("apiChat").textContent = "POST " + apiBase + "/chat/completions";
-    $("apiClaude").textContent = "POST " + apiBase + "/messages";
+  var SAVE_DAYS = 30;
+  var LEGACY_SAVED_KEY = "moyan_public_key";
+  var pathName = location.pathname || "";
+  var poolType = pathName.indexOf("/balance/novelai") === 0 ? "novelai" : "llm";
+  if (pathName.indexOf("/balance/novelai") !== 0 && pathName.indexOf("/balance/llm") !== 0) {
+    var qpInit = new URLSearchParams(location.search).get("theme");
+    if (qpInit === "novelai") poolType = "novelai";
   }
-  $("copyApi").addEventListener("click", function () {
-    var btn = this;
-    if (!apiBase) return;
-    var done = function () { btn.textContent = "已复制"; setTimeout(function () { btn.textContent = "复制接口地址"; }, 1500); };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(apiBase).then(done, function () {});
-    }
-  });
+  var SAVED_KEY = "moyan_public_key_" + poolType;
+  var MODE_KEY = "moyan_balance_mode_" + poolType;
 
-  if (NOTICE_TITLE || NOTICE_BODY) {
-    $("noticeTitle").textContent = NOTICE_TITLE;
-    $("noticeBody").textContent = NOTICE_BODY;
-    $("notice").classList.add("show");
-  }
-
-  $("toggle").addEventListener("click", function () {
-    var input = $("key");
-    var show = input.type === "password";
-    input.type = show ? "text" : "password";
-    this.textContent = show ? "隐藏" : "显示";
-  });
-
-  function usd(quota) {
-    var v = Number(quota) / quotaPerUnit;
-    if (!isFinite(v)) return "—";
-    var abs = Math.abs(v);
-    var digits = abs === 0 ? 2 : abs >= 1 ? 4 : abs >= 0.01 ? 5 : 6;
-    return "$" + v.toFixed(digits);
-  }
-  function num(n) { return Number(n || 0).toLocaleString("en-US"); }
-  function fmtTime(sec) {
-    var d = new Date(sec * 1000);
-    var p = function (x) { return String(x).padStart(2, "0"); };
-    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " +
-           p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
-  }
-  function text(tag, value, cls) {
-    var el = document.createElement(tag);
-    el.textContent = value;
-    if (cls) el.className = cls;
-    return el;
-  }
-  function showError(msg) {
-    var box = $("error");
-    box.textContent = msg;
-    box.classList.add("show");
-    $("result").classList.remove("show");
-  }
-  function clearError() { $("error").classList.remove("show"); }
-
-  async function api(path, key) {
-    var res = await fetch(path, {
-      method: "GET",
-      headers: { "Authorization": "Bearer " + key },
-      cache: "no-store",
-      credentials: "omit",
-      referrerPolicy: "no-referrer"
-    });
-    var body = null;
-    try { body = await res.json(); } catch (e) { /* 非 JSON */ }
-    if (res.status === 429) {
-      var limited = new Error("查询过于频繁，请稍后再试。");
-      limited.rateLimited = true;
-      throw limited;
-    }
-    if (res.status === 401 || res.status === 403) {
-      var m = body && body.error && body.error.message || body && body.message || "";
-      throw new Error(m ? "Key 不可用：" + m : "Key 无效或已被禁用，请检查是否复制完整。");
-    }
-    if (!res.ok) throw new Error("查询失败（HTTP " + res.status + "）。");
-    if (!body) throw new Error("服务返回了无法识别的内容。");
-    if (body.success === false) throw new Error(body.message || "查询失败。");
-    return body;
-  }
-
-  function renderUsage(d) {
-    var unlimited = !!d.unlimited_quota;
-    var pp = d.public_pool && d.public_pool.is_pool_child ? d.public_pool : null;
-    var remain = $("remain");
-    Array.prototype.forEach.call(document.querySelectorAll(".ppRow"), function (el) {
-      el.style.display = pp ? "" : "none";
-    });
-    if (pp) {
-      // 公益 Key：真实约束是每日上限，而不是“无限”。
-      var left = Math.max(pp.daily_cap_quota - pp.daily_used_quota, 0);
-      $("kTotal").textContent = "每日额度";
-      $("kUsed").textContent = "今日已用";
-      $("kRemain").textContent = "今日剩余";
-      $("total").textContent = usd(pp.daily_cap_quota);
-      $("used").textContent = usd(pp.daily_used_quota);
-      remain.textContent = usd(left);
-      remain.className = "v " + (left > 0 && pp.pool_available ? "ok" : "bad");
-      $("ppReset").textContent = fmtTime(pp.reset_at) + "（北京时间 0 点）";
-      $("ppHour").textContent = usd(pp.hourly_used_quota) + " / " + usd(pp.hourly_cap_quota) + "（每小时上限）";
-      $("ppCount").textContent = pp.daily_cap_count > 0 ? pp.daily_used_count + " / " + pp.daily_cap_count + " 次" : "不限";
-      $("ppImages").textContent = pp.daily_cap_images > 0 ? pp.daily_used_images + " / " + pp.daily_cap_images + " 张" : "不限";
-      $("ppPool").textContent = pp.pool_available ? "正常" : "公益额度已发完，暂时无法调用";
-    } else {
-      $("kTotal").textContent = "总额度";
-      $("kUsed").textContent = "已使用";
-      $("kRemain").textContent = "剩余额度";
-      $("total").textContent = unlimited ? "无限" : usd(d.total_granted);
-      $("used").textContent = usd(d.total_used);
-      remain.textContent = unlimited ? "无限" : usd(d.total_available);
-      remain.className = "v " + (unlimited || d.total_available > 0 ? "ok" : "bad");
-    }
-
-    $("name").textContent = d.name || "—";
-    var exp = Number(d.expires_at || 0);
-    var expEl = $("expires");
-    if (!exp) {
-      expEl.textContent = "永不过期";
-    } else {
-      var expired = exp * 1000 < Date.now();
-      expEl.textContent = fmtTime(exp) + (expired ? "（已过期）" : "");
-    }
-    var modelsEl = $("models");
-    modelsEl.textContent = "";
-    var limits = d.model_limits_enabled && d.model_limits ? Object.keys(d.model_limits) : [];
-    if (limits.length) {
-      var wrap = document.createElement("div");
-      wrap.className = "tags";
-      limits.forEach(function (m) { wrap.appendChild(text("span", m, "tag")); });
-      modelsEl.appendChild(wrap);
-    } else {
-      modelsEl.textContent = "不限制";
-    }
-    $("queried").textContent = fmtTime(Date.now() / 1000);
-    // 接口可能附带 user_quota（Key 所属账户的总额度）；这是分发者的账户信息，页面刻意不展示。
-  }
-
-  function renderLogs(all) {
-    var logs = all.filter(function (l) { return l.type === 2; });
-    var now = Date.now() / 1000;
-    var startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
-    var sum = function (since) {
-      return logs.reduce(function (acc, l) { return l.created_at >= since ? acc + (l.quota || 0) : acc; }, 0);
-    };
-    $("costToday").textContent = usd(sum(startOfToday.getTime() / 1000));
-    $("cost7").textContent = usd(sum(now - 7 * 86400));
-    $("cost30").textContent = usd(sum(now - 30 * 86400));
-
-    var oldest = all.length ? all[all.length - 1].created_at : 0;
-    $("logsNote").textContent = logs.length
-      ? "基于最近 " + num(all.length) + " 条记录统计" + (oldest ? "（最早 " + fmtTime(oldest) + "）" : "") +
-        "；更早的记录不在统计范围内。"
-      : "暂无调用记录。";
-
-    var agg = {};
-    logs.forEach(function (l) {
-      var a = agg[l.model_name] || (agg[l.model_name] = { calls: 0, input: 0, output: 0, quota: 0 });
-      a.calls += 1; a.input += l.prompt_tokens || 0; a.output += l.completion_tokens || 0; a.quota += l.quota || 0;
-    });
-    var tbody = $("byModel");
-    tbody.textContent = "";
-    Object.keys(agg).sort(function (x, y) { return agg[y].quota - agg[x].quota; }).forEach(function (m) {
-      var a = agg[m], tr = document.createElement("tr");
-      tr.appendChild(text("td", m || "—"));
-      tr.appendChild(text("td", num(a.calls)));
-      tr.appendChild(text("td", num(a.input)));
-      tr.appendChild(text("td", num(a.output)));
-      tr.appendChild(text("td", usd(a.quota)));
-      tbody.appendChild(tr);
-    });
-    if (!tbody.children.length) {
-      var empty = document.createElement("tr");
-      var td = text("td", "暂无数据"); td.colSpan = 5; td.style.textAlign = "center";
-      empty.appendChild(td); tbody.appendChild(empty);
-    }
-
-    var recent = $("recent");
-    recent.textContent = "";
-    logs.slice(0, 50).forEach(function (l) {
-      var tr = document.createElement("tr");
-      tr.appendChild(text("td", fmtTime(l.created_at)));
-      tr.appendChild(text("td", l.model_name || "—"));
-      tr.appendChild(text("td", num(l.prompt_tokens)));
-      tr.appendChild(text("td", num(l.completion_tokens)));
-      tr.appendChild(text("td", (l.use_time || 0) + " s"));
-      tr.appendChild(text("td", usd(l.quota)));
-      recent.appendChild(tr);
-    });
-    $("logsBox").style.display = "";
-  }
-
-  async function loadQuotaUnit() {
-    try {
-      var r = await fetch("/api/status", { cache: "no-store", credentials: "omit" });
-      var j = await r.json();
-      var q = j && j.data && Number(j.data.quota_per_unit);
-      if (q > 0) quotaPerUnit = q;
-    } catch (e) { /* 使用默认换算 */ }
-  }
-
-  // ===== 公益 Key 领取 =====
   var CLAIM_ERRORS = {
     disabled: "公益领取暂未开放。",
     no_pool: "公益额度已发完，暂时无法领取，请稍后再来。",
+    invalid_type: "公益池类型无效。",
     rate_limited: "操作过于频繁，请 10 分钟后再试。",
     state_invalid: "登录已过期或链接无效，请重新点击领取。",
     denied: "你取消了 Discord 授权。",
@@ -522,31 +898,656 @@
     busy: "当前领取人数过多，请稍后再试。",
     internal: "服务暂时出错，请稍后重试。"
   };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var origin = (location.origin && location.origin !== "null") ? location.origin : "https://moyan.ink";
+  var quotaPerUnit = 500000;
   var turnstileToken = "";
   var turnstileId = null;
   var turnstileOn = false;
+  var verifyWidget = null;
+  var pendingQuery = null;
+  var tsScript = null;
+  var toastTimer = null;
 
+  var docMode = document.documentElement.getAttribute("data-mode");
+  var state = {
+    theme: poolType,
+    mode: (docMode === "dark" || docMode === "light") ? docMode : (poolType === "novelai" ? "dark" : "light"),
+    epIdx: 0,
+    logTab: "model",
+    withLogs: true,
+    revealSaved: false,
+    manualLookup: false,
+    saved: null,
+    cfg: null,
+    usage: null,
+    logs: null,
+    queriedAt: 0,
+    resetAt: 0,
+    querying: false
+  };
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+  function toast(msg) {
+    var box = $("toast");
+    box.textContent = msg;
+    box.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { box.classList.remove("show"); }, 1600);
+  }
+  function copyText(txt, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(
+        function () { toast(okMsg || "已复制"); },
+        function () { toast("复制失败，请手动选中"); }
+      );
+    } else {
+      toast("复制失败，请手动选中");
+    }
+  }
+  function usd(quota) {
+    var v = Number(quota) / quotaPerUnit;
+    if (!isFinite(v)) return "—";
+    var abs = Math.abs(v);
+    var digits = abs === 0 ? 2 : abs >= 1 ? 4 : abs >= 0.01 ? 5 : 6;
+    return "$" + v.toFixed(digits);
+  }
+  function fmtNum(n) { return Number(n || 0).toLocaleString("en-US"); }
+  function fmtTime(sec) {
+    var d = new Date(sec * 1000);
+    var p = function (x) { return String(x).padStart(2, "0"); };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " +
+      p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+  function fmtCountdown(targetSec) {
+    var s = Math.max(0, Math.floor(targetSec - Date.now() / 1000));
+    var p = function (n) { return String(n).padStart(2, "0"); };
+    return p(Math.floor(s / 3600)) + ":" + p(Math.floor((s % 3600) / 60)) + ":" + p(s % 60);
+  }
+  function fmtUsdCap(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0) return "$10";
+    return "$" + n.toString();
+  }
+  function persistMode() {
+    try {
+      localStorage.setItem(MODE_KEY, state.mode);
+    } catch (e) {}
+  }
+
+  function themeSpec(key) {
+    var cfg = state.cfg || {};
+    var capUsd = fmtUsdCap(cfg.daily_cap_usd);
+    var capCount = Number(cfg.daily_cap_count || 0);
+    var capImages = Number(cfg.daily_cap_images || 0);
+
+    if (key === "novelai") {
+      return {
+        sub: "NovelAI 中转",
+        title: "NovelAI 公益画池",
+        lead: "原生路径透传生图、流式生图、高清放大与订阅查询接口。完整保留提示词、种子与采样参数，按每日张数与额度独立计量。",
+        compat: "NovelAI Native",
+        baseUrl: origin,
+        terms: [
+          ["每日生图", capImages > 0 ? capImages + " 张" : "不限"],
+          ["每日额度", capUsd],
+          ["并发上限", "1 任务"],
+          ["重置时间", "00:00 CST"]
+        ],
+        rules: [
+          "需要是 odysseia 服务器成员（discord.gg/odysseia），账号注册满 7 天、入群满 3 天。",
+          "客户端保持 NovelAI 原生路径与 JSON 请求体，直接替换域名与 Bearer Key 即可。",
+          "每把 Key 每天最多使用 " + capUsd + (capImages > 0 ? " / " + capImages + " 张图片" : "") + (capCount > 0 ? " / " + capCount + " 次请求" : "") + "（北京时间 0 点重置），并发固定为 1。",
+          "额度来自公益池，池子用完后所有公益 Key 会暂停。请勿转卖或滥用，违规账号会被封禁。"
+        ],
+        endpoints: [
+          {
+            label: "Generate",
+            lines: [
+              ["POST ", "/ai/generate-image", true],
+              ["Authorization: ", "Bearer sk-...", false],
+              ["Accept: ", "application/x-zip-compressed", false]
+            ],
+            raw: "POST " + origin + "/ai/generate-image\nAuthorization: Bearer sk-...\nAccept: application/x-zip-compressed"
+          },
+          {
+            label: "Payload",
+            lines: [
+              ["", "{", false],
+              ["  \"model\": ", "\"nai-diffusion-5-full\",", true],
+              ["  \"action\": ", "\"generate\",", true],
+              ["  \"input\": ", "\"1girl, best quality\",", true],
+              ["  \"parameters\": ", "{ \"width\": 832, \"height\": 1216 }", false],
+              ["", "}", false]
+            ],
+            raw: '{\n  "model": "nai-diffusion-5-full",\n  "action": "generate",\n  "input": "1girl, best quality",\n  "parameters": {\n    "width": 832,\n    "height": 1216\n  }\n}'
+          },
+          {
+            label: "Stream",
+            lines: [
+              ["POST ", "/ai/generate-image-stream", true],
+              ["Authorization: ", "Bearer sk-...", false],
+              ["Accept: ", "text/event-stream", false]
+            ],
+            raw: "POST " + origin + "/ai/generate-image-stream\nAuthorization: Bearer sk-...\nAccept: text/event-stream"
+          },
+          {
+            label: "Encode Vibe",
+            lines: [
+              ["POST ", "/ai/encode-vibe", true],
+              ["Authorization: ", "Bearer sk-...", false],
+              ["Accept: ", "application/octet-stream", false]
+            ],
+            raw: "POST " + origin + "/ai/encode-vibe\nAuthorization: Bearer sk-...\nAccept: application/octet-stream"
+          },
+          {
+            label: "Vibe Body",
+            lines: [
+              ["", "{", false],
+              ["  \"model\": ", "\"nai-diffusion-5-full\",", true],
+              ["  \"image\": ", "\"<base64>\",", true],
+              ["  \"information_extracted\": ", "1.0", false],
+              ["", "}", false]
+            ],
+            raw: '{\n  "model": "nai-diffusion-5-full",\n  "image": "<base64>",\n  "information_extracted": 1.0\n}'
+          },
+          {
+            label: "Upscale",
+            lines: [
+              ["POST ", "/ai/upscale", true],
+              ["Authorization: ", "Bearer sk-...", false],
+              ["Content-Type: ", "application/json", false]
+            ],
+            raw: "POST " + origin + "/ai/upscale\nAuthorization: Bearer sk-...\nContent-Type: application/json"
+          },
+          {
+            label: "Sub",
+            lines: [
+              ["GET ", "/user/subscription", true],
+              ["Authorization: ", "Bearer sk-...", false],
+              ["# ", "透传上游 Anlas / Opus 状态", false]
+            ],
+            raw: "GET " + origin + "/user/subscription\nAuthorization: Bearer sk-..."
+          }
+        ],
+        railTitle: "原生模型与响应",
+        railRows: [
+          ["标准响应", "application/x-zip-compressed"],
+          ["流式响应", "text/event-stream"],
+          ["主模型", "nai-diffusion-5-full"],
+          ["常用画幅", "832×1216 · 1024×1024 · 1216×832"],
+          ["同时并发", "1 job / key"]
+        ]
+      };
+    }
+
+    var llmBase = origin + "/v1";
+    return {
+      sub: "公益 API",
+      title: "LLM 公益密钥",
+      lead: "通过 Discord 领取独立每日限额密钥，兼容 OpenAI 与 Claude 协议，直接查询余额、限速与调用明细。",
+      compat: "OpenAI · Claude",
+      baseUrl: llmBase,
+      terms: [
+        ["每日额度", capUsd],
+        ["并发上限", "1 请求"],
+        ["重置时间", "00:00 CST"],
+        ["校验方式", "Discord"]
+      ],
+      rules: [
+        "需要是 odysseia 服务器成员（discord.gg/odysseia），账号注册满 7 天、入群满 3 天。",
+        "每把 Key 每天最多使用 " + capUsd + (capCount > 0 ? " / " + capCount + " 次请求" : "") + (capImages > 0 ? " / " + capImages + " 张图片" : "") + "（北京时间 0 点重置），短时间内用量过快会被临时限制。",
+        "每把 Key 同时只能有 1 个请求。上一个还没返回时再发会失败，请等它结束后再发下一次。",
+        "额度来自公益池，池子用完后所有公益 Key 会暂停。请勿转卖或滥用，违规账号会被封禁。"
+      ],
+      endpoints: [
+        {
+          label: "Chat",
+          lines: [
+            ["POST ", "/v1/chat/completions", true],
+            ["Authorization: ", "Bearer sk-...", false],
+            ["Content-Type: ", "application/json", false]
+          ],
+          raw: "POST " + llmBase + "/chat/completions\nAuthorization: Bearer sk-...\nContent-Type: application/json"
+        },
+        {
+          label: "Claude",
+          lines: [
+            ["POST ", "/v1/messages", true],
+            ["Authorization: ", "Bearer sk-...", false],
+            ["Content-Type: ", "application/json", false]
+          ],
+          raw: "POST " + llmBase + "/messages\nAuthorization: Bearer sk-...\nContent-Type: application/json"
+        },
+        {
+          label: "cURL",
+          lines: [
+            ["curl ", llmBase + "/chat/completions \\", true],
+            ["  -H ", "\"Authorization: Bearer sk-...\" \\", false],
+            ["  -H ", "\"Content-Type: application/json\" \\", false],
+            ["  -d ", "'{\"model\":\"...\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}'", false]
+          ],
+          raw: "curl " + llmBase + "/chat/completions \\\n  -H \"Authorization: Bearer sk-...\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":\"...\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}'"
+        }
+      ],
+      railTitle: "配额与协议",
+      railRows: [
+        ["鉴权请求头", "Authorization: Bearer"],
+        ["流式输出", "SSE 支持"],
+        ["每小时限速", "日限额的 40%"],
+        ["同时并发", "1 req / key"],
+        ["日重置时区", "Asia/Shanghai"]
+      ]
+    };
+  }
+
+  function renderHeader() {
+    var spec = themeSpec(state.theme);
+    document.documentElement.setAttribute("data-theme", state.theme);
+    document.documentElement.setAttribute("data-mode", state.mode);
+    $("brandSub").textContent = spec.sub;
+    document.title = spec.title + " — moyan.ink";
+    $("btnMode").textContent = state.mode === "dark" ? "亮色" : "暗色";
+
+    var pill = $("poolStatus");
+    if (!state.cfg) {
+      pill.className = "pool-status muted";
+      $("poolStatusText").textContent = "池子状态未知";
+    } else if (state.cfg.available) {
+      pill.className = "pool-status";
+      $("poolStatusText").textContent = state.theme === "novelai" ? "画池正常" : "池子正常";
+    } else {
+      pill.className = "pool-status off";
+      $("poolStatusText").textContent = state.cfg.reason === "no_pool" ? "池子耗尽" : "领取未开放";
+    }
+  }
+
+  function renderTop() {
+    var spec = themeSpec(state.theme);
+    $("pageTitle").textContent = spec.title;
+    $("pageLead").textContent = spec.lead;
+
+    var strip = $("termsStrip");
+    clearNode(strip);
+    spec.terms.forEach(function (t) {
+      var box = el("div");
+      box.appendChild(el("div", "term-k", t[0]));
+      box.appendChild(el("div", "term-v num", t[1]));
+      strip.appendChild(box);
+    });
+
+    var rules = $("claimRules");
+    clearNode(rules);
+    spec.rules.forEach(function (r) {
+      rules.appendChild(el("li", "", r));
+    });
+  }
+
+  function renderKeyArea() {
+    var showSaved = !!state.saved && !state.manualLookup;
+    var meta = $("keySecMeta");
+    $("savedBarWrap").classList.toggle("hidden", !showSaved);
+    $("queryForm").classList.toggle("hidden", showSaved);
+    $("backMineBtn").classList.toggle("hidden", !(state.saved && state.manualLookup));
+    $("withLogsSaved").checked = state.withLogs;
+    $("withLogsManual").checked = state.withLogs;
+
+    if (showSaved) {
+      var key = state.saved.key;
+      var masked = key.length > 14 ? (key.slice(0, 10) + "••••••••••••" + key.slice(-4)) : "••••••••••••";
+      $("claimedKeyDisplay").textContent = state.revealSaved ? key : masked;
+      $("revealSavedBtn").textContent = state.revealSaved ? "隐藏" : "显示";
+      var capStr = state.saved.cap ? " · 每日 " + fmtUsdCap(state.saved.cap) : "";
+      meta.className = "sec-meta ok";
+      meta.textContent = (state.saved.name || "访客") + " · 已领取" + capStr;
+      var until = state.saved.expires ? "已保存在本浏览器（有效至 " + fmtTime(state.saved.expires / 1000).slice(0, 10) + "）。" : "";
+      var prefix = state.saved.fromSaved ? "当前展示的是本浏览器保存的 Key。" : (state.saved.existing ? "你已领取过，这是你原来的 Key。" : "领取成功！");
+      $("savedNote").textContent = prefix + until + "丢失后可用同一 Discord 账号登录找回；公共电脑请点「清除本机记录」。";
+      $("keyInput").placeholder = "粘贴其他 sk-...";
+    } else if (state.saved) {
+      meta.className = "sec-meta";
+      meta.textContent = "查询其他 Key";
+      $("keyInput").placeholder = "粘贴其他 sk-...";
+    } else if (state.cfg && !state.cfg.available) {
+      meta.className = "sec-meta err";
+      meta.textContent = state.cfg.reason === "no_pool" ? "池子已耗尽" : "领取暂未开放";
+      $("keyInput").placeholder = "已有 Key？粘贴 sk-...";
+    } else {
+      meta.className = "sec-meta";
+      meta.textContent = "Discord OAuth";
+      $("keyInput").placeholder = "已有 Key？粘贴 sk-...";
+    }
+  }
+
+  function renderRail() {
+    var spec = themeSpec(state.theme);
+    if (state.epIdx >= spec.endpoints.length) state.epIdx = 0;
+    $("compatMeta").textContent = spec.compat;
+    $("baseUrl").textContent = spec.baseUrl;
+
+    var tabs = $("epTabs");
+    clearNode(tabs);
+    spec.endpoints.forEach(function (ep, idx) {
+      var btn = el("button", "u-tab", ep.label);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", idx === state.epIdx ? "true" : "false");
+      btn.addEventListener("click", function () {
+        state.epIdx = idx;
+        renderRail();
+      });
+      tabs.appendChild(btn);
+    });
+
+    var current = spec.endpoints[state.epIdx];
+    var code = $("epCode");
+    clearNode(code);
+    current.lines.forEach(function (ln, i) {
+      var kSpan = el("span", ln[2] ? "k" : "d", ln[0]);
+      code.appendChild(kSpan);
+      code.appendChild(document.createTextNode(ln[1] + (i < current.lines.length - 1 ? "\n" : "")));
+    });
+
+    var rail = $("railSpec");
+    clearNode(rail);
+    rail.appendChild(el("div", "spec-list-title", spec.railTitle));
+    spec.railRows.forEach(function (r) {
+      var row = el("div", "kv-row");
+      row.appendChild(el("span", "kv-k", r[0]));
+      row.appendChild(el("span", "kv-v mono", r[1]));
+      rail.appendChild(row);
+    });
+  }
+
+  function renderReport() {
+    var d = state.usage;
+    var sec = $("reportSection");
+    if (!d) {
+      sec.classList.add("hidden");
+      return;
+    }
+    sec.classList.remove("hidden");
+
+    var unlimited = !!d.unlimited_quota;
+    var pp = d.public_pool && d.public_pool.is_pool_child ? d.public_pool : null;
+    state.resetAt = pp ? Number(pp.reset_at || 0) : 0;
+
+    $("reportTitle").textContent = pp ? (state.theme === "novelai" ? "今日生图与额度" : "今日额度与限速") : "额度概览";
+    $("reportKind").textContent = pp ? (pp.pool_available ? "公益子 Key" : "公益子 Key · 池子已耗尽") : "普通 Key";
+    $("reportTime").textContent = fmtTime(state.queriedAt || (Date.now() / 1000));
+
+    var cells = [];
+    if (pp) {
+      var left = Math.max(pp.daily_cap_quota - pp.daily_used_quota, 0);
+      var usedPct = pp.daily_cap_quota > 0 ? Math.min(100, Math.round((pp.daily_used_quota / pp.daily_cap_quota) * 100)) : 0;
+      var hourPct = pp.hourly_cap_quota > 0 ? Math.min(100, Math.round((pp.hourly_used_quota / pp.hourly_cap_quota) * 100)) : 0;
+      var reqPct = pp.daily_cap_count > 0 ? Math.min(100, Math.round((pp.daily_used_count / pp.daily_cap_count) * 100)) : 0;
+      var imgPct = pp.daily_cap_images > 0 ? Math.min(100, Math.round((pp.daily_used_images / pp.daily_cap_images) * 100)) : 0;
+      var quotaOk = left > 0 && pp.pool_available;
+
+      var quotaCell = { k: "今日剩余额度", v: usd(left), cls: quotaOk ? "ok" : "bad", sub: "已用 " + usd(pp.daily_used_quota) + " / " + usd(pp.daily_cap_quota), pct: usedPct };
+      var hourCell = { k: "近 1 小时用量", v: usd(pp.hourly_used_quota), sub: "上限 " + usd(pp.hourly_cap_quota), pct: hourPct };
+      var reqCell = { k: "今日请求次数", v: pp.daily_cap_count > 0 ? (pp.daily_used_count + " / " + pp.daily_cap_count) : fmtNum(pp.daily_used_count), sub: pp.daily_cap_count > 0 ? ("剩余 " + Math.max(pp.daily_cap_count - pp.daily_used_count, 0) + " 次") : "不限上限", pct: pp.daily_cap_count > 0 ? reqPct : null };
+      var imgCell = { k: "今日剩余图片", v: pp.daily_cap_images > 0 ? (Math.max(pp.daily_cap_images - pp.daily_used_images, 0) + " 张") : "不限", cls: pp.daily_cap_images > 0 ? (pp.daily_used_images < pp.daily_cap_images && pp.pool_available ? "ok" : "bad") : "", sub: pp.daily_cap_images > 0 ? ("已用 " + pp.daily_used_images + " / " + pp.daily_cap_images + " 张") : "今日已用 " + fmtNum(pp.daily_used_images) + " 张", pct: pp.daily_cap_images > 0 ? imgPct : null };
+      var resetCell = { k: "下次重置", v: state.resetAt ? fmtCountdown(state.resetAt) : "—", cd: true, sub: "北京时间 00:00", pct: null };
+
+      if (state.theme === "novelai" && pp.daily_cap_images > 0) {
+        cells = [imgCell, quotaCell, hourCell, resetCell];
+      } else {
+        cells = [quotaCell, hourCell, reqCell, resetCell];
+      }
+    } else {
+      var avail = Number(d.total_available || 0);
+      var total = Number(d.total_granted || 0);
+      var used = Number(d.total_used || 0);
+      var usedRatio = (!unlimited && total > 0) ? Math.min(100, Math.round((used / total) * 100)) : null;
+      var exp = Number(d.expires_at || 0);
+      var expired = exp > 0 && exp * 1000 < Date.now();
+      cells = [
+        { k: "剩余额度", v: unlimited ? "无限" : usd(avail), cls: (unlimited || avail > 0) ? "ok" : "bad", sub: unlimited ? "不限总额" : ("总额 " + usd(total)), pct: usedRatio !== null ? (100 - usedRatio) : null },
+        { k: "已使用", v: usd(used), sub: usedRatio !== null ? ("占比 " + usedRatio + "%") : "累计消耗", pct: usedRatio },
+        { k: "总额度", v: unlimited ? "无限" : usd(total), sub: "非公益池 Key", pct: null },
+        { k: "到期时间", v: exp ? fmtTime(exp).slice(0, 10) : "永不过期", cls: expired ? "bad" : "", sub: exp ? (fmtTime(exp).slice(11) + (expired ? "（已过期）" : "")) : "长期有效", pct: null }
+      ];
+    }
+
+    var row = $("ledgerRow");
+    clearNode(row);
+    cells.forEach(function (c) {
+      var cell = el("div", "ledger-cell");
+      cell.appendChild(el("div", "ledger-k", c.k));
+      var val = el("div", "ledger-v num" + (c.cls ? " " + c.cls : ""), c.v);
+      if (c.cd) val.setAttribute("data-cd", "1");
+      cell.appendChild(val);
+      cell.appendChild(el("div", "ledger-sub num", c.sub));
+      if (c.pct !== null && c.pct !== undefined) {
+        var bar = el("div", "hairline-bar");
+        var fill = el("span");
+        fill.style.width = Math.max(0, Math.min(100, c.pct)) + "%";
+        bar.appendChild(fill);
+        cell.appendChild(bar);
+      }
+      row.appendChild(cell);
+    });
+
+    var expTs = Number(d.expires_at || 0);
+    var expText = expTs ? (fmtTime(expTs) + (expTs * 1000 < Date.now() ? "（已过期）" : "")) : "永不过期";
+    var metaRows = [["名称", d.name || "—"], ["到期时间", expText]];
+    if (pp) {
+      metaRows.push(["额度重置", fmtTime(pp.reset_at) + "（北京时间 0 点）"]);
+      metaRows.push(["近 1 小时", usd(pp.hourly_used_quota) + " / " + usd(pp.hourly_cap_quota)]);
+      metaRows.push(["今日请求次数", pp.daily_cap_count > 0 ? (pp.daily_used_count + " / " + pp.daily_cap_count + " 次") : "不限"]);
+      metaRows.push(["今日图片张数", pp.daily_cap_images > 0 ? (pp.daily_used_images + " / " + pp.daily_cap_images + " 张") : "不限"]);
+      metaRows.push(["公益池状态", pp.pool_available ? "正常" : "公益额度已发完，暂时无法调用"]);
+    }
+    var dl = $("metaDl");
+    clearNode(dl);
+    metaRows.forEach(function (pair) {
+      dl.appendChild(el("dt", "", pair[0]));
+      dl.appendChild(el("dd", "num", pair[1]));
+    });
+
+    var modelList = $("modelList");
+    clearNode(modelList);
+    var limits = d.model_limits_enabled && d.model_limits ? Object.keys(d.model_limits) : [];
+    if (limits.length) {
+      limits.forEach(function (m) { modelList.appendChild(el("li", "", m)); });
+      $("modelsNote").textContent = "共限制为 " + limits.length + " 个可用模型。";
+    } else {
+      modelList.appendChild(el("li", "", "不限制"));
+      $("modelsNote").textContent = "实际可用模型取决于当前渠道配置。";
+    }
+
+    renderLogs();
+  }
+
+  function renderLogs() {
+    var block = $("logsBlock");
+    if (!state.logs) {
+      block.classList.add("hidden");
+      return;
+    }
+    block.classList.remove("hidden");
+
+    var all = state.logs;
+    var logs = all.filter(function (l) { return l.type === 2; });
+    var now = Date.now() / 1000;
+    var startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    var sumSince = function (since) {
+      return logs.reduce(function (acc, l) { return l.created_at >= since ? acc + (l.quota || 0) : acc; }, 0);
+    };
+
+    var pWrap = $("periodInline");
+    clearNode(pWrap);
+    [
+      ["今天", usd(sumSince(startOfToday.getTime() / 1000))],
+      ["近 7 天", usd(sumSince(now - 7 * 86400))],
+      ["近 30 天", usd(sumSince(now - 30 * 86400))]
+    ].forEach(function (pair) {
+      var span = el("span");
+      span.appendChild(el("span", "pk", pair[0]));
+      span.appendChild(el("span", "pv num", pair[1]));
+      pWrap.appendChild(span);
+    });
+
+    $("logTabModel").setAttribute("aria-selected", state.logTab === "model" ? "true" : "false");
+    $("logTabRecent").setAttribute("aria-selected", state.logTab === "recent" ? "true" : "false");
+
+    var mount = $("logsMount");
+    clearNode(mount);
+    if (!logs.length) {
+      mount.appendChild(el("div", "empty-row", "暂无调用记录"));
+      $("logsNote").textContent = "";
+      return;
+    }
+
+    var oldest = all.length ? all[all.length - 1].created_at : 0;
+    var table = el("table");
+    var thead = el("thead");
+    var htr = el("tr");
+    var tbody = el("tbody");
+
+    if (state.logTab === "model") {
+      ["模型", "次数", "输入 Token", "输出 Token", "费用 USD"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
+      thead.appendChild(htr);
+
+      var agg = {};
+      var totalQuota = 0;
+      logs.forEach(function (l) {
+        var name = l.model_name || "—";
+        var a = agg[name] || (agg[name] = { calls: 0, input: 0, output: 0, quota: 0 });
+        a.calls += 1;
+        a.input += l.prompt_tokens || 0;
+        a.output += l.completion_tokens || 0;
+        a.quota += l.quota || 0;
+        totalQuota += l.quota || 0;
+      });
+      Object.keys(agg).sort(function (a, b) { return agg[b].quota - agg[a].quota; }).forEach(function (m) {
+        var a = agg[m];
+        var pct = totalQuota > 0 ? Math.round((a.quota / totalQuota) * 100) : 0;
+        var tr = el("tr");
+        tr.appendChild(el("td", "mono", m));
+        tr.appendChild(el("td", "num", fmtNum(a.calls)));
+        tr.appendChild(el("td", "num", fmtNum(a.input)));
+        tr.appendChild(el("td", "num", fmtNum(a.output)));
+        var costTd = el("td", "num");
+        var wrap = el("span", "cost-bar-wrap");
+        var bar = el("span", "cost-bar");
+        var fill = el("span");
+        fill.style.width = pct + "%";
+        bar.appendChild(fill);
+        wrap.appendChild(bar);
+        wrap.appendChild(el("span", "mono", usd(a.quota)));
+        costTd.appendChild(wrap);
+        tr.appendChild(costTd);
+        tbody.appendChild(tr);
+      });
+      $("logsNote").textContent = "基于最近 " + fmtNum(all.length) + " 条记录统计" +
+        (oldest ? "（最早 " + fmtTime(oldest) + "）" : "") + "；更早的记录不在统计范围内。";
+    } else {
+      ["时间", "模型", "输入", "输出", "耗时", "费用 USD"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
+      thead.appendChild(htr);
+      logs.slice(0, 50).forEach(function (l) {
+        var tr = el("tr");
+        var timeTd = el("td", "mono", fmtTime(l.created_at));
+        timeTd.style.color = "var(--muted)";
+        tr.appendChild(timeTd);
+        tr.appendChild(el("td", "mono", l.model_name || "—"));
+        tr.appendChild(el("td", "num", fmtNum(l.prompt_tokens)));
+        tr.appendChild(el("td", "num", fmtNum(l.completion_tokens)));
+        tr.appendChild(el("td", "num", (l.use_time || 0) + " s"));
+        tr.appendChild(el("td", "mono", usd(l.quota)));
+        tbody.appendChild(tr);
+      });
+      $("logsNote").textContent = "仅显示最近 50 条；统计范围为系统保留的最近调用记录。";
+    }
+
+    table.appendChild(thead);
+    table.appendChild(tbody);
+    mount.appendChild(table);
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderTop();
+    renderKeyArea();
+    renderRail();
+    renderReport();
+  }
+
+  // ===== API Helpers =====
+  function showError(msg) {
+    var box = $("queryError");
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+  function clearError() {
+    $("queryError").classList.add("hidden");
+  }
   function claimMsg(kind, msg) {
     var box = $("claimMsg");
-    box.className = "msg " + kind + " show";
+    box.className = "inline-msg" + (kind === "ok" ? " ok" : "");
     box.textContent = msg;
   }
   function claimError(code) {
     claimMsg("err", CLAIM_ERRORS[code] || ("领取失败（" + code + "）。"));
   }
 
-  var cfgCache = null;
+  async function api(path, key) {
+    var res = await fetch(path, {
+      method: "GET",
+      headers: { "Authorization": "Bearer " + key },
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer"
+    });
+    var body = null;
+    try { body = await res.json(); } catch (e) {}
+    if (res.status === 429) {
+      var limited = new Error("查询过于频繁，请稍后再试。");
+      limited.rateLimited = true;
+      throw limited;
+    }
+    if (res.status === 401 || res.status === 403) {
+      var m = (body && body.error && body.error.message) || (body && body.message) || "";
+      throw new Error(m ? "Key 不可用：" + m : "Key 无效或已被禁用，请检查是否复制完整。");
+    }
+    if (!res.ok) throw new Error("查询失败（HTTP " + res.status + "）。");
+    if (!body) throw new Error("服务返回了无法识别的内容。");
+    if (body.success === false) throw new Error(body.message || "查询失败。");
+    return body;
+  }
+
+  async function loadQuotaUnit() {
+    try {
+      var r = await fetch("/api/status", { cache: "no-store", credentials: "omit" });
+      var j = await r.json();
+      var q = j && j.data && Number(j.data.quota_per_unit);
+      if (q > 0) quotaPerUnit = q;
+    } catch (e) {}
+  }
+
+  var cfgPromise = null;
   function getConfig() {
-    if (!cfgCache) {
-      cfgCache = fetch("/api/public_key/config", { cache: "no-store", credentials: "omit" })
+    if (!cfgPromise) {
+      cfgPromise = fetch("/api/public_key/config?type=" + encodeURIComponent(poolType), { cache: "no-store", credentials: "omit" })
         .then(function (r) { return r.json(); })
         .then(function (j) { return j.data || null; })
         .catch(function () { return null; });
     }
-    return cfgCache;
+    return cfgPromise;
   }
 
-  var tsScript = null;
   function ensureTurnstile() {
     if (!tsScript) {
       tsScript = new Promise(function (resolve) {
@@ -562,27 +1563,32 @@
     return tsScript;
   }
 
-  async function loadTurnstile(siteKey) {
+  async function loadClaimTurnstile(siteKey) {
     if (!(await ensureTurnstile())) return false;
-    turnstileId = window.turnstile.render("#turnstile", {
-      sitekey: siteKey,
-      callback: function (t) { turnstileToken = t; },
-      "expired-callback": function () { turnstileToken = ""; },
-      "error-callback": function () { turnstileToken = ""; }
-    });
+    if (turnstileId === null) {
+      turnstileId = window.turnstile.render("#turnstile", {
+        sitekey: siteKey,
+        callback: function (t) { turnstileToken = t; },
+        "expired-callback": function () { turnstileToken = ""; },
+        "error-callback": function () { turnstileToken = ""; }
+      });
+    }
     return true;
   }
 
-  // 查询过于频繁时要求人机验证；验证通过后服务端提高该访客的查询额度，并自动重试刚才的查询。
-  var verifyWidget = null;
-  var pendingQuery = null;
   async function needVerify(retry) {
-    var cfg = await getConfig();
-    if (!cfg || !cfg.turnstile_enabled) { showError("查询过于频繁，请稍后再试。"); return; }
+    var cfg = state.cfg || await getConfig();
+    if (!cfg || !cfg.turnstile_enabled) {
+      showError("查询过于频繁，请稍后再试。");
+      return;
+    }
     pendingQuery = retry;
     showError("查询过于频繁，请先完成下方的人机验证。");
-    $("verifyBox").style.display = "block";
-    if (!(await ensureTurnstile())) { showError("人机验证组件加载失败，请检查网络后刷新页面。"); return; }
+    $("verifyBox").classList.remove("hidden");
+    if (!(await ensureTurnstile())) {
+      showError("人机验证组件加载失败，请检查网络后刷新页面。");
+      return;
+    }
     if (verifyWidget === null) {
       verifyWidget = window.turnstile.render("#verifyTurnstile", {
         sitekey: cfg.turnstile_site_key,
@@ -592,6 +1598,7 @@
       window.turnstile.reset(verifyWidget);
     }
   }
+
   async function onVerified(token) {
     var failed = "";
     try {
@@ -600,187 +1607,286 @@
       });
       var j = await r.json();
       if (!j.success) failed = j.message || "请重试";
-    } catch (e) { failed = "网络异常，请稍后再试"; }
+    } catch (e) {
+      failed = "网络异常，请稍后再试";
+    }
     if (failed) {
       showError("人机验证未通过：" + failed);
-      window.turnstile.reset(verifyWidget);
+      if (verifyWidget !== null && window.turnstile) window.turnstile.reset(verifyWidget);
       return;
     }
-    $("verifyBox").style.display = "none";
+    $("verifyBox").classList.add("hidden");
     clearError();
     var retry = pendingQuery;
     pendingQuery = null;
     if (retry) retry();
   }
 
-  // 领取到的公益 Key 只保存在访客自己的浏览器里，30 天后自动失效，可随时手动清除。
-  var SAVED_KEY = "moyan_public_key";
-  var SAVE_DAYS = 30;
   function saveClaimed(data) {
+    var expires = Date.now() + SAVE_DAYS * 86400 * 1000;
     try {
       localStorage.setItem(SAVED_KEY, JSON.stringify({
-        key: data.key, name: data.discord_name || "", cap: data.daily_cap_usd || 0,
-        expires: Date.now() + SAVE_DAYS * 86400 * 1000
+        key: data.key,
+        name: data.discord_name || "",
+        cap: data.daily_cap_usd || 0,
+        expires: expires
       }));
-    } catch (e) { /* 隐私模式等：忽略，仍可用 Discord 找回 */ }
+    } catch (e) {}
+    return {
+      key: data.key,
+      name: data.discord_name || "",
+      cap: data.daily_cap_usd || 0,
+      expires: expires,
+      existing: !!data.existing,
+      fromSaved: false
+    };
   }
+
   function loadSaved() {
     try {
-      var v = JSON.parse(localStorage.getItem(SAVED_KEY) || "null");
-      if (v && v.key && v.expires > Date.now()) return v;
+      var raw = localStorage.getItem(SAVED_KEY);
+      if (!raw && poolType === "llm") raw = localStorage.getItem(LEGACY_SAVED_KEY);
+      var v = JSON.parse(raw || "null");
+      if (v && v.key && v.expires > Date.now()) {
+        return { key: v.key, name: v.name || "", cap: v.cap || 0, expires: v.expires, fromSaved: true };
+      }
       localStorage.removeItem(SAVED_KEY);
-    } catch (e) { /* 数据损坏则当作没有 */ }
+      if (poolType === "llm" && raw) localStorage.removeItem(LEGACY_SAVED_KEY);
+    } catch (e) {}
     return null;
   }
 
-  function showClaimedKey(data, fromSaved) {
-    $("claimedKey").textContent = data.key;
-    $("keybox").classList.add("show");
-    $("claimBtn").style.display = "none";
-    $("turnstile").style.display = "none";
-    if (!fromSaved) saveClaimed(data);
-    var saved = loadSaved();
-    var until = saved ? "已保存在本浏览器，有效至 " + fmtTime(saved.expires / 1000).slice(0, 10) + "。" : "";
-    $("keyNote").textContent = (fromSaved ? "这是保存在本浏览器里的 Key。" :
-      (data.existing ? "你已领取过，这是你原来的 Key。" : "领取成功！")) +
-      "每天最多使用 $" + Number(data.daily_cap_usd || 0).toString() + "。" + until +
-      "丢失后可再次用同一个 Discord 账号登录找回。公共电脑请点“清除本机记录”。";
-    claimMsg("ok", "你好，" + (data.discord_name || "访客") + "！");
-    $("forgetKey").onclick = function () {
-      try { localStorage.removeItem(SAVED_KEY); } catch (e) { /* 忽略 */ }
-      location.reload();
-    };
-    $("copyKey").onclick = function () {
-      var btn = this;
-      var done = function () { btn.textContent = "已复制"; setTimeout(function () { btn.textContent = "复制 Key"; }, 1500); };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(data.key).then(done, function () { selectKey(); });
-      } else { selectKey(); }
-    };
-    $("useKey").onclick = function () {
-      $("key").value = data.key;
-      $("form").scrollIntoView({ behavior: "smooth" });
-      $("submit").focus();
-    };
-  }
-  function selectKey() {
-    var r = document.createRange();
-    r.selectNodeContents($("claimedKey"));
-    var sel = window.getSelection();
-    sel.removeAllRanges(); sel.addRange(r);
-    claimMsg("ok", "已选中 Key，请按 Ctrl+C 复制。");
-  }
-
-  async function claimInit() {
-    // 处理 Discord 回调带回来的结果，随后立刻清掉地址栏中的片段。
-    var frag = new URLSearchParams(location.hash.replace(/^#/, ""));
-    var ticket = frag.get("ticket"), err = frag.get("error");
-    if (ticket || err) history.replaceState(null, "", location.pathname + location.search);
-
-    // 本机已保存且未过期：直接展示，不需要再登录 Discord。
-    var savedKey = (!ticket && !err) ? loadSaved() : null;
-    if (savedKey) {
-      $("claim").classList.add("show");
-      showClaimedKey({ key: savedKey.key, discord_name: savedKey.name, daily_cap_usd: savedKey.cap }, true);
-      return;
-    }
-
-    var cfg = await getConfig();
-    if (!cfg) return;
-
-    if (cfg.daily_cap_usd) $("claimCap").textContent = "$" + Number(cfg.daily_cap_usd).toString();
-    // 即使池子暂时没有额度，也要把回调结果展示给访客。
-    if (!cfg.available && !ticket && !err) return;
-    $("claim").classList.add("show");
-
-    if (ticket) {
-      try {
-        var res = await fetch("/api/public_key/redeem", {
-          method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ticket: ticket })
-        });
-        var body = await res.json();
-        if (body.success) { showClaimedKey(body.data); return; }
-        claimError(body.code || body.message || "state_invalid");
-      } catch (e) { claimError("discord_error"); }
-    } else if (err) {
-      claimError(err);
-    }
-    if (!cfg.available) { $("claimBtn").disabled = true; claimError(cfg.reason || "disabled"); return; }
-
-    turnstileOn = !!cfg.turnstile_enabled;
-    if (turnstileOn) {
-      var ok = await loadTurnstile(cfg.turnstile_site_key);
-      if (!ok) { claimMsg("err", "人机验证组件加载失败，请检查网络后刷新页面。"); }
-    }
-  }
-
-  $("claimBtn").addEventListener("click", async function () {
-    var btn = this;
-    if (turnstileOn && !turnstileToken) { claimMsg("err", "请先完成上方的人机验证。"); return; }
-    btn.disabled = true;
-    var label = btn.textContent;
-    btn.textContent = "正在跳转 Discord…";
-    try {
-      var q = turnstileOn ? "?turnstile=" + encodeURIComponent(turnstileToken) : "";
-      var r = await fetch("/api/public_key/discord/start" + q, { cache: "no-store", credentials: "omit" });
-      var j = await r.json();
-      if (j.success && j.data && j.data.url) { location.href = j.data.url; return; }
-      claimError(j.code || (j.message && CLAIM_ERRORS[j.message] ? j.message : "internal"));
-      if (j.message && !CLAIM_ERRORS[j.message]) claimMsg("err", j.message);
-    } catch (e) {
-      claimMsg("err", "网络异常，请稍后再试。");
-    }
-    // Turnstile 令牌只能用一次，失败后需要重新验证。
-    turnstileToken = "";
-    if (turnstileId !== null && window.turnstile) window.turnstile.reset(turnstileId);
-    btn.disabled = false;
-    btn.textContent = label;
-  });
-
-  claimInit();
-
-  $("form").addEventListener("submit", async function (ev) {
-    ev.preventDefault();
+  async function runQuery(key, withLogs, scrollToReport) {
+    if (state.querying) return;
+    state.querying = true;
     clearError();
-    var key = $("key").value.trim();
-    var withLogs = $("withLogs").checked;
-    if (!key) { showError("请先粘贴 Key。"); return; }
-    if (!/^[\x21-\x7e]+$/.test(key)) { showError("Key 里含有空格或非法字符，请重新复制。"); return; }
+    var qBtn = $("queryBtn");
+    var rBtn = $("refreshSavedBtn");
+    qBtn.disabled = true;
+    rBtn.disabled = true;
+    qBtn.textContent = "查询中…";
+    rBtn.textContent = "刷新中…";
 
-    $("key").value = "";
-    $("key").type = "password";
-    $("toggle").textContent = "显示";
-    runQuery(key, withLogs);
-  });
-
-  // Key 只在内存中停留；被限流需要验证时，闭包里暂存一份用于验证后重试，之后随页面销毁。
-  async function runQuery(key, withLogs) {
-    var btn = $("submit");
-    btn.disabled = true;
-    btn.textContent = "查询中…";
     try {
       await loadQuotaUnit();
       var usage = await api("/api/usage/token/", key);
-      renderUsage(usage.data || {});
-      $("logsBox").style.display = "none";
+      state.usage = usage.data || {};
+      state.logs = null;
+      state.queriedAt = Date.now() / 1000;
       if (withLogs) {
-        var logs = await api("/api/log/token", key);
-        renderLogs(logs.data || []);
+        var logsRes = await api("/api/log/token", key);
+        state.logs = logsRes.data || [];
       }
-      $("result").classList.add("show");
+      renderReport();
+      if (scrollToReport) $("reportSection").scrollIntoView({ behavior: "smooth" });
     } catch (e) {
       if (e && e.rateLimited) {
-        needVerify(function () { runQuery(key, withLogs); });
+        needVerify(function () { runQuery(key, withLogs, scrollToReport); });
       } else {
+        state.usage = null;
+        state.logs = null;
+        renderReport();
         showError(e && e.message ? e.message : "网络异常，请稍后再试。");
       }
     } finally {
-      btn.disabled = false;
-      btn.textContent = "查询剩余额度";
+      state.querying = false;
+      qBtn.disabled = false;
+      rBtn.disabled = false;
+      qBtn.textContent = "查询";
+      rBtn.textContent = "刷新额度";
     }
   }
+
+  function showClaimed(record) {
+    state.saved = record;
+    state.manualLookup = false;
+    $("claimBlock").classList.add("hidden");
+    renderKeyArea();
+    runQuery(record.key, state.withLogs, false);
+  }
+
+  async function init() {
+    if (NOTICE_TITLE || NOTICE_BODY) {
+      $("noticeTitle").textContent = NOTICE_TITLE;
+      $("noticeBody").textContent = NOTICE_BODY;
+      $("notice").classList.remove("hidden");
+    }
+
+    renderAll();
+
+    var frag = new URLSearchParams(location.hash.replace(/^#/, ""));
+    var ticket = frag.get("ticket");
+    var err = frag.get("error");
+    if (ticket || err) history.replaceState(null, "", location.pathname + location.search);
+
+    var cfg = await getConfig();
+    state.cfg = cfg;
+    renderAll();
+
+    var saved = (!ticket && !err) ? loadSaved() : null;
+    if (saved) {
+      showClaimed(saved);
+      return;
+    }
+
+    if (!cfg) return;
+
+    if (ticket || err) {
+      $("claimBlock").classList.remove("hidden");
+      if (ticket) {
+        try {
+          var res = await fetch("/api/public_key/redeem", {
+            method: "POST",
+            cache: "no-store",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ticket: ticket })
+          });
+          var body = await res.json();
+          if (body.success && body.data) {
+            showClaimed(saveClaimed(body.data));
+            return;
+          }
+          claimError(body.code || body.message || "state_invalid");
+        } catch (e) {
+          claimError("discord_error");
+        }
+      } else {
+        claimError(err);
+      }
+    }
+
+    if (!cfg.available) {
+      if (ticket || err || cfg.reason === "no_pool") {
+        $("claimBlock").classList.remove("hidden");
+        $("claimBtn").disabled = true;
+        if (!err && !ticket) claimError(cfg.reason || "disabled");
+      }
+      return;
+    }
+
+    $("claimBlock").classList.remove("hidden");
+    turnstileOn = !!cfg.turnstile_enabled;
+    if (turnstileOn) {
+      var ok = await loadClaimTurnstile(cfg.turnstile_site_key);
+      if (!ok) claimMsg("err", "人机验证组件加载失败，请检查网络后刷新页面。");
+    }
+  }
+
+  // ===== Event Bindings =====
+  $("btnMode").addEventListener("click", function () {
+    state.mode = state.mode === "dark" ? "light" : "dark";
+    persistMode();
+    renderHeader();
+  });
+  $("noticeClose").addEventListener("click", function () {
+    $("notice").classList.add("hidden");
+  });
+
+  $("copyBaseBtn").addEventListener("click", function () {
+    copyText(themeSpec(state.theme).baseUrl, "已复制 Base URL");
+  });
+  $("copyEpBtn").addEventListener("click", function () {
+    var spec = themeSpec(state.theme);
+    copyText(spec.endpoints[state.epIdx].raw, "已复制示例");
+  });
+
+  $("revealSavedBtn").addEventListener("click", function () {
+    state.revealSaved = !state.revealSaved;
+    renderKeyArea();
+  });
+  $("copySavedBtn").addEventListener("click", function () {
+    if (state.saved) copyText(state.saved.key, "已复制 Key");
+  });
+  $("refreshSavedBtn").addEventListener("click", function () {
+    if (state.saved) runQuery(state.saved.key, state.withLogs, false);
+  });
+  $("otherKeyBtn").addEventListener("click", function () {
+    state.manualLookup = true;
+    clearError();
+    renderKeyArea();
+    $("keyInput").focus();
+  });
+  $("backMineBtn").addEventListener("click", function () {
+    state.manualLookup = false;
+    clearError();
+    renderKeyArea();
+  });
+  $("forgetKeyBtn").addEventListener("click", function () {
+    try {
+      localStorage.removeItem(SAVED_KEY);
+      if (poolType === "llm") localStorage.removeItem(LEGACY_SAVED_KEY);
+    } catch (e) {}
+    location.reload();
+  });
+
+  $("withLogsSaved").addEventListener("change", function () { state.withLogs = this.checked; });
+  $("withLogsManual").addEventListener("change", function () { state.withLogs = this.checked; });
+
+  $("toggleKeyBtn").addEventListener("click", function () {
+    var inp = $("keyInput");
+    var show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    this.textContent = show ? "隐藏" : "显示";
+  });
+
+  $("queryForm").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    clearError();
+    var key = $("keyInput").value.trim();
+    if (!key) { showError("请先粘贴 Key。"); return; }
+    if (!/^[\x21-\x7e]+$/.test(key)) { showError("Key 里含有空格或非法字符，请重新复制。"); return; }
+    $("keyInput").value = "";
+    $("keyInput").type = "password";
+    $("toggleKeyBtn").textContent = "显示";
+    runQuery(key, state.withLogs, true);
+  });
+
+  $("claimBtn").addEventListener("click", async function () {
+    var btn = this;
+    if (turnstileOn && !turnstileToken) {
+      claimMsg("err", "请先完成上方的人机验证。");
+      return;
+    }
+    btn.disabled = true;
+    var label = $("claimBtnText");
+    var oldText = label.textContent;
+    label.textContent = "正在跳转 Discord…";
+    try {
+      var params = new URLSearchParams();
+      params.set("type", poolType);
+      if (turnstileOn) params.set("turnstile", turnstileToken);
+      var r = await fetch("/api/public_key/discord/start?" + params.toString(), { cache: "no-store", credentials: "omit" });
+      var j = await r.json();
+      if (j.success && j.data && j.data.url) {
+        location.href = j.data.url;
+        return;
+      }
+      if (j.code || (j.message && CLAIM_ERRORS[j.message])) {
+        claimError(j.code || j.message);
+      } else {
+        claimMsg("err", j.message || CLAIM_ERRORS.internal);
+      }
+    } catch (e) {
+      claimMsg("err", "网络异常，请稍后再试。");
+    }
+    turnstileToken = "";
+    if (turnstileId !== null && window.turnstile) window.turnstile.reset(turnstileId);
+    btn.disabled = false;
+    label.textContent = oldText;
+  });
+
+  $("logTabModel").addEventListener("click", function () { state.logTab = "model"; renderLogs(); });
+  $("logTabRecent").addEventListener("click", function () { state.logTab = "recent"; renderLogs(); });
+
+  setInterval(function () {
+    if (!state.resetAt) return;
+    var node = document.querySelector("[data-cd]");
+    if (node) node.textContent = fmtCountdown(state.resetAt);
+  }, 1000);
+
+  init();
 })();
 </script>
 </body>
