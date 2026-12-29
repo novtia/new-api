@@ -18,12 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { PanelLeft } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { MoyanPublicLayout } from '@/components/layout'
+import { Button } from '@/components/ui/button'
 import { useTheme } from '@/context/theme-provider'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -51,6 +53,7 @@ import {
 } from './api'
 import { ArtworkLightbox } from './components/artwork-lightbox'
 import { BatchActionBar } from './components/batch-action-bar'
+import { CommunityLoginWall } from './components/community-login-wall'
 import { GalleryAuthDialog } from './components/gallery-auth-dialog'
 import { GalleryCanvas } from './components/gallery-canvas'
 import {
@@ -61,7 +64,12 @@ import { GalleryRail } from './components/gallery-rail'
 import { GalleryShortcutsDialog } from './components/gallery-shortcuts-dialog'
 import { GallerySearchBox, GalleryTopbar } from './components/gallery-topbar'
 import { HoverInspector } from './components/hover-inspector'
-import { UploadDialog, type UploadProgressState } from './components/upload-dialog'
+import { UploadDialog } from './components/upload-dialog'
+import {
+  UploadQueuePanel,
+  type UploadJobStatus,
+  type UploadQueueJob,
+} from './components/upload-queue-panel'
 import {
   GALLERY_BLUR_R18_KEY,
   GALLERY_META_FILTERS,
@@ -164,9 +172,11 @@ export function GalleryPage() {
   const [uploadPreserveMeta, setUploadPreserveMeta] = useState(true)
   const [uploadDedup, setUploadDedup] = useState(true)
   const [uploadQueue, setUploadQueue] = useState<PendingUploadItem[]>([])
-  const [isUploading, setIsUploading] = useState(false)
-  const [uploadProgress, setUploadProgress] =
-    useState<UploadProgressState | null>(null)
+  const [uploadJobs, setUploadJobs] = useState<UploadQueueJob[]>([])
+  const [queuePaused, setQueuePaused] = useState(false)
+  const pendingJobsRef = useRef<UploadQueueJob[]>([])
+  const workerRunningRef = useRef(false)
+  const cancelledJobIdsRef = useRef<Set<string>>(new Set())
   const [globalDragActive, setGlobalDragActive] = useState(false)
   const dragDepthRef = useRef(0)
   const internalDragRef = useRef(false)
@@ -183,6 +193,7 @@ export function GalleryPage() {
   const hoverShowTimerRef = useRef<number | null>(null)
   const hoverHideTimerRef = useRef<number | null>(null)
   const lastSelectedIdRef = useRef<number | null>(null)
+  const activeCollectionRef = useRef<GalleryCollection | null>(null)
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search), 180)
@@ -231,20 +242,24 @@ export function GalleryPage() {
   const quotaQuery = useQuery({
     queryKey: galleryQueryKeys.quota(),
     queryFn: fetchGalleryQuota,
+    enabled: Boolean(authUser),
   })
   const collectionsQuery = useQuery({
     queryKey: galleryQueryKeys.collections(),
     queryFn: fetchGalleryCollections,
+    enabled: Boolean(authUser),
   })
   const artistsQuery = useQuery({
     queryKey: galleryQueryKeys.artists(),
     queryFn: fetchGalleryArtists,
+    enabled: Boolean(authUser),
   })
   const artworksQuery = useInfiniteQuery({
     queryKey: galleryQueryKeys.artworks(queryParams),
     initialPageParam: 1,
     queryFn: ({ pageParam }) =>
       fetchGalleryArtworks({ ...queryParams, page: pageParam }),
+    enabled: Boolean(authUser),
     getNextPageParam: (lastPage, allPages) => {
       const loadedCount = allPages.reduce((sum, p) => sum + p.items.length, 0)
       if (
@@ -311,7 +326,7 @@ export function GalleryPage() {
         case 'discord_error':
           return t('Failed to verify Discord account. Please try again.')
         case 'not_member':
-          return t('You must join the odysseia Discord server first.')
+          return t('You must join the community Discord server first.')
         case 'account_too_new':
           return t('Your Discord account is too new to sign in.')
         case 'joined_too_recent':
@@ -360,7 +375,10 @@ export function GalleryPage() {
       setAuthErrorMessage('')
       setSigningIn(true)
       try {
-        const url = await startGalleryDiscordLogin(turnstileToken)
+        const url = await startGalleryDiscordLogin(
+          turnstileToken,
+          '/novelai/gallery'
+        )
         const parsed = new URL(url, window.location.origin)
         if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost') {
           throw new Error('discord_error')
@@ -552,237 +570,312 @@ export function GalleryPage() {
   )
 
   const openUploadForGallery = useCallback(
-    (galleryId: number | null) => {
+    (galleryId: number | null, visibility?: GalleryVisibility) => {
       if (!requireAuth()) return
       setUploadTargetGalleryId(galleryId)
+      if (visibility) {
+        setUploadVisibility(visibility)
+      }
       setUploadOpen(true)
     },
     [requireAuth]
   )
 
-  const handleConfirmUpload = async () => {
+  const hasActiveUploadJobs = uploadJobs.some(
+    (job) => job.status === 'queued' || job.status === 'uploading'
+  )
+
+  useEffect(() => {
+    if (!hasActiveUploadJobs) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasActiveUploadJobs])
+
+  const updateUploadJob = useCallback(
+    (jobId: string, updater: (job: UploadQueueJob) => UploadQueueJob) => {
+      setUploadJobs((prev) =>
+        prev.map((job) => (job.id === jobId ? updater(job) : job))
+      )
+    },
+    []
+  )
+
+  const pumpUploadQueue = useCallback(async () => {
+    if (workerRunningRef.current) return
+    workerRunningRef.current = true
+    setQueuePaused(false)
+    try {
+      while (pendingJobsRef.current.length > 0) {
+        const job = pendingJobsRef.current.shift()
+        if (!job || cancelledJobIdsRef.current.has(job.id)) {
+          if (job) cancelledJobIdsRef.current.delete(job.id)
+          continue
+        }
+
+        let createdCount = 0
+        let failedCount = 0
+        let dupCount = 0
+        let firstError: unknown = null
+        let completedItems = 0
+        let completedBytes = 0
+        const { totalItems, totalBytes } = job
+
+        const reportProgress = (inFlightBytes: number, finished = false) => {
+          const clampedBytes = Math.min(
+            totalBytes,
+            Math.max(0, completedBytes + inFlightBytes)
+          )
+          const rawPct =
+            totalBytes > 0
+              ? (clampedBytes / totalBytes) * 100
+              : (completedItems / Math.max(1, totalItems)) * 100
+          const nextPercent = finished
+            ? 100
+            : Math.min(99, Math.max(0, Math.round(rawPct)))
+          updateUploadJob(job.id, (prev) => ({
+            ...prev,
+            status: finished ? prev.status : 'uploading',
+            percent: finished ? 100 : Math.max(prev.percent, nextPercent),
+            processedItems: completedItems,
+            uploadedBytes: finished
+              ? totalBytes
+              : Math.max(prev.uploadedBytes, clampedBytes),
+            createdCount,
+            dupCount,
+            failedCount,
+          }))
+        }
+
+        updateUploadJob(job.id, (prev) => ({ ...prev, status: 'uploading' }))
+
+        const imageItems = job.items.filter((it) => it.kind === 'image')
+        const archiveItems = job.items.filter((it) => it.kind === 'archive')
+
+        // Chunk image uploads (max 40 files and 40 MiB per request) so large
+        // folders/ZIPs stay within rate limits and body size caps.
+        const maxBatchFiles = 40
+        const maxBatchBytes = 40 * 1024 * 1024
+        const imageBatches: PendingUploadItem[][] = []
+        let currentBatch: PendingUploadItem[] = []
+        let currentBatchBytes = 0
+        for (const item of imageItems) {
+          if (
+            currentBatch.length > 0 &&
+            (currentBatch.length >= maxBatchFiles ||
+              currentBatchBytes + item.bytes > maxBatchBytes)
+          ) {
+            imageBatches.push(currentBatch)
+            currentBatch = []
+            currentBatchBytes = 0
+          }
+          currentBatch.push(item)
+          currentBatchBytes += item.bytes
+        }
+        if (currentBatch.length > 0) imageBatches.push(currentBatch)
+
+        let abortedForAuth = false
+        for (const batch of imageBatches) {
+          const batchBytes = batch.reduce((acc, b) => acc + b.bytes, 0)
+          try {
+            const results = await uploadGalleryImageBatch({
+              items: batch.map((item) => ({
+                file: item.file,
+                autoGalleryName:
+                  job.autoCreateGallery && job.targetGalleryId == null
+                    ? item.suggestedGallery
+                    : undefined,
+                sourcePath: item.sourcePath,
+                isR18: item.isR18,
+              })),
+              galleryId: job.targetGalleryId,
+              visibility: job.visibility,
+              stripMetadata: !job.preserveMetadata,
+              dedup: job.dedup,
+              onProgress: (loaded, total) => {
+                const ratio = total > 0 ? Math.min(1, loaded / total) : 0
+                reportProgress(Math.round(ratio * batchBytes))
+              },
+            })
+
+            let batchCreated = 0
+            for (let i = 0; i < batch.length; i += 1) {
+              const res = results[i]
+              if (res?.status === 'created') {
+                createdCount += 1
+                batchCreated += 1
+              } else if (res?.status === 'dup') {
+                dupCount += 1
+              } else {
+                failedCount += 1
+              }
+            }
+            if (batchCreated > 0) {
+              invalidateAll()
+            }
+          } catch (error) {
+            failedCount += batch.length
+            if (firstError === null) firstError = error
+            if (isGalleryUnauthorizedError(error)) {
+              abortedForAuth = true
+              break
+            }
+          }
+          completedItems += batch.length
+          completedBytes += batchBytes
+          reportProgress(0)
+        }
+
+        if (!abortedForAuth) {
+          for (const item of archiveItems) {
+            try {
+              const results = await uploadGalleryArchive({
+                file: item.file,
+                galleryId: job.targetGalleryId,
+                autoGallery: job.autoCreateGallery,
+                visibility: job.visibility,
+                isR18: item.isR18,
+                stripMetadata: !job.preserveMetadata,
+                dedup: job.dedup,
+                onProgress: (loaded, total) => {
+                  const ratio = total > 0 ? Math.min(1, loaded / total) : 0
+                  reportProgress(Math.round(ratio * item.bytes))
+                },
+              })
+
+              const itemCreated = results.filter((r) => r.status === 'created').length
+              const itemDups = results.filter((r) => r.status === 'dup').length
+              const itemErrors = results.filter(
+                (r) =>
+                  r.status === 'error' ||
+                  r.status === 'invalid_file' ||
+                  r.status === 'quota_exceeded'
+              )
+              createdCount += itemCreated
+              dupCount += itemDups
+              failedCount += itemErrors.length
+              if (itemCreated > 0) {
+                invalidateAll()
+              }
+            } catch (error) {
+              failedCount += 1
+              if (firstError === null) firstError = error
+              if (isGalleryUnauthorizedError(error)) {
+                abortedForAuth = true
+                break
+              }
+            }
+            completedItems += 1
+            completedBytes += item.bytes
+            reportProgress(0)
+          }
+        }
+
+        let finalStatus: UploadJobStatus = 'done'
+        if (abortedForAuth || (failedCount > 0 && createdCount === 0 && dupCount === 0)) {
+          finalStatus = 'error'
+        } else if (failedCount > 0) {
+          finalStatus = 'partial'
+        }
+        const errorMessage =
+          firstError instanceof Error ? firstError.message : undefined
+        updateUploadJob(job.id, (prev) => ({
+          ...prev,
+          status: finalStatus,
+          percent: abortedForAuth ? prev.percent : 100,
+          processedItems: completedItems,
+          uploadedBytes: abortedForAuth ? prev.uploadedBytes : totalBytes,
+          createdCount,
+          dupCount,
+          failedCount,
+          errorMessage,
+          items: [],
+        }))
+
+        if (abortedForAuth) {
+          setQueuePaused(pendingJobsRef.current.length > 0)
+          if (firstError !== null) handleGalleryError(firstError)
+          break
+        }
+
+        invalidateAll()
+        if (firstError !== null) {
+          handleGalleryError(firstError)
+        }
+        if (createdCount > 0) {
+          const dupSuffix =
+            dupCount > 0
+              ? ` · ${t('{{count}} duplicates skipped', { count: dupCount })}`
+              : ''
+          toast.success(
+            `${job.targetLabel}: ${t('Uploaded {{count}} artworks', { count: createdCount })}${dupSuffix}`
+          )
+        } else if (dupCount > 0 && failedCount === 0) {
+          toast.info(
+            `${job.targetLabel}: ${t('All selected files were duplicates and skipped.')}`
+          )
+        }
+      }
+    } finally {
+      workerRunningRef.current = false
+    }
+  }, [handleGalleryError, invalidateAll, t, updateUploadJob])
+
+  const handleConfirmUpload = () => {
     const runnable = uploadQueue.filter((it) => !it.skippedReason)
     if (runnable.length === 0) return
-    setIsUploading(true)
-    let createdCount = 0
-    let failedCount = 0
-    let dupCount = 0
-    let firstError: unknown = null
 
-    const imageItems = runnable.filter((it) => it.kind === 'image')
-    const archiveItems = runnable.filter((it) => it.kind === 'archive')
     const totalItems = runnable.length
     const totalBytes = runnable.reduce((acc, it) => acc + it.bytes, 0)
-    let completedItems = 0
-    let completedBytes = 0
-
-    const updateProgress = (inFlightBytes: number, finished = false) => {
-      const clampedBytes = Math.min(totalBytes, Math.max(0, completedBytes + inFlightBytes))
-      const rawPct = totalBytes > 0 ? (clampedBytes / totalBytes) * 100 : (completedItems / totalItems) * 100
-      const percent = finished ? 100 : Math.min(99, Math.max(0, Math.round(rawPct)))
-      setUploadProgress((prev) => ({
-        percent: finished ? 100 : Math.max(prev?.percent ?? 0, percent),
-        processedItems: completedItems,
-        totalItems,
-        uploadedBytes: finished
-          ? totalBytes
-          : Math.max(prev?.uploadedBytes ?? 0, clampedBytes),
-        totalBytes,
-      }))
+    let targetLabel = t('Uncategorized')
+    if (uploadTargetGalleryId != null) {
+      targetLabel =
+        myGalleries.find((g) => g.id === uploadTargetGalleryId)?.name ??
+        t('Gallery')
+    } else if (uploadAutoCreate) {
+      targetLabel = t('Auto gallery')
     }
-    setUploadProgress({
+
+    // Revoke preview URLs immediately so queuing multiple large galleries does not leak memory.
+    for (const item of uploadQueue) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+    }
+
+    const job: UploadQueueJob = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      targetGalleryId: uploadTargetGalleryId,
+      targetLabel,
+      visibility: uploadVisibility,
+      autoCreateGallery: uploadAutoCreate,
+      preserveMetadata: uploadPreserveMeta,
+      dedup: uploadDedup,
+      items: runnable.map((item) => ({ ...item, previewUrl: '' })),
+      status: 'queued',
       percent: 0,
       processedItems: 0,
       totalItems,
       uploadedBytes: 0,
       totalBytes,
-    })
-
-    // Chunk image uploads (max 40 files and 40 MiB per request) so large
-    // folders/ZIPs don't hit the per-request rate limit or nginx body cap.
-    const maxBatchFiles = 40
-    const maxBatchBytes = 40 * 1024 * 1024
-    const imageBatches: PendingUploadItem[][] = []
-    let currentBatch: PendingUploadItem[] = []
-    let currentBatchBytes = 0
-    for (const item of imageItems) {
-      if (
-        currentBatch.length > 0 &&
-        (currentBatch.length >= maxBatchFiles ||
-          currentBatchBytes + item.bytes > maxBatchBytes)
-      ) {
-        imageBatches.push(currentBatch)
-        currentBatch = []
-        currentBatchBytes = 0
-      }
-      currentBatch.push(item)
-      currentBatchBytes += item.bytes
-    }
-    if (currentBatch.length > 0) imageBatches.push(currentBatch)
-
-    let abortedForAuth = false
-    for (const batch of imageBatches) {
-      const batchIds = new Set(batch.map((b) => b.id))
-      const batchBytes = batch.reduce((acc, b) => acc + b.bytes, 0)
-      setUploadQueue((prev) =>
-        prev.map((q) =>
-          batchIds.has(q.id) ? { ...q, uploadStatus: 'uploading' } : q
-        )
-      )
-      try {
-        const results = await uploadGalleryImageBatch({
-          items: batch.map((item) => ({
-            file: item.file,
-            autoGalleryName:
-              uploadAutoCreate && uploadTargetGalleryId == null
-                ? item.suggestedGallery
-                : undefined,
-            sourcePath: item.sourcePath,
-            isR18: item.isR18,
-          })),
-          galleryId: uploadTargetGalleryId,
-          visibility: uploadVisibility,
-          stripMetadata: !uploadPreserveMeta,
-          dedup: uploadDedup,
-          onProgress: (loaded, total) => {
-            const ratio = total > 0 ? Math.min(1, loaded / total) : 0
-            updateProgress(Math.round(ratio * batchBytes))
-          },
-        })
-
-        const statusById = new Map<
-          string,
-          { status: PendingUploadItem['uploadStatus']; message?: string }
-        >()
-        for (let i = 0; i < batch.length; i += 1) {
-          const item = batch[i]
-          const res = results[i]
-          if (!item) continue
-          if (res?.status === 'created') {
-            createdCount += 1
-            statusById.set(item.id, { status: 'created' })
-          } else if (res?.status === 'dup') {
-            dupCount += 1
-            statusById.set(item.id, { status: 'dup', message: res.message })
-          } else {
-            failedCount += 1
-            statusById.set(item.id, { status: 'error', message: res?.message })
-          }
-        }
-        setUploadQueue((prev) =>
-          prev.map((q) => {
-            const update = statusById.get(q.id)
-            return update
-              ? { ...q, uploadStatus: update.status, uploadMessage: update.message }
-              : q
-          })
-        )
-      } catch (error) {
-        failedCount += batch.length
-        if (firstError === null) firstError = error
-        setUploadQueue((prev) =>
-          prev.map((q) =>
-            batchIds.has(q.id) ? { ...q, uploadStatus: 'error' } : q
-          )
-        )
-        if (isGalleryUnauthorizedError(error)) {
-          abortedForAuth = true
-          break
-        }
-      }
-      completedItems += batch.length
-      completedBytes += batchBytes
-      updateProgress(0)
+      createdCount: 0,
+      dupCount: 0,
+      failedCount: 0,
+      createdAt: Date.now(),
     }
 
-    if (!abortedForAuth) {
-      for (const item of archiveItems) {
-        setUploadQueue((prev) =>
-          prev.map((q) =>
-            q.id === item.id ? { ...q, uploadStatus: 'uploading' } : q
-          )
-        )
-        try {
-          const results = await uploadGalleryArchive({
-            file: item.file,
-            galleryId: uploadTargetGalleryId,
-            autoGallery: uploadAutoCreate,
-            visibility: uploadVisibility,
-            isR18: item.isR18,
-            stripMetadata: !uploadPreserveMeta,
-            dedup: uploadDedup,
-            onProgress: (loaded, total) => {
-              const ratio = total > 0 ? Math.min(1, loaded / total) : 0
-              updateProgress(Math.round(ratio * item.bytes))
-            },
-          })
-
-          const first = results[0]
-          const itemCreated = results.filter((r) => r.status === 'created').length
-          const itemDups = results.filter((r) => r.status === 'dup').length
-          const itemErrors = results.filter(
-            (r) =>
-              r.status === 'error' ||
-              r.status === 'invalid_file' ||
-              r.status === 'quota_exceeded'
-          )
-          createdCount += itemCreated
-          dupCount += itemDups
-          failedCount += itemErrors.length
-
-          let status: PendingUploadItem['uploadStatus'] = 'created'
-          let msg = first?.message
-          if (itemErrors.length > 0 && itemCreated === 0) {
-            status = 'error'
-            msg = itemErrors[0]?.message
-          } else if (itemDups > 0 && itemCreated === 0) {
-            status = 'dup'
-          }
-          setUploadQueue((prev) =>
-            prev.map((q) =>
-              q.id === item.id
-                ? { ...q, uploadStatus: status, uploadMessage: msg }
-                : q
-            )
-          )
-        } catch (error) {
-          failedCount += 1
-          if (firstError === null) firstError = error
-          setUploadQueue((prev) =>
-            prev.map((q) =>
-              q.id === item.id ? { ...q, uploadStatus: 'error' } : q
-            )
-          )
-          if (isGalleryUnauthorizedError(error)) break
-        }
-        completedItems += 1
-        completedBytes += item.bytes
-        updateProgress(0)
-      }
-    }
-
-    if (!abortedForAuth) {
-      updateProgress(0, true)
-    }
-    setIsUploading(false)
-    invalidateAll()
-    if (firstError !== null) {
-      handleGalleryError(firstError)
-    }
-    if (createdCount > 0) {
-      toast.success(
-        t('Uploaded {{count}} artworks', { count: createdCount }) +
-          (dupCount > 0 ? ` · ${t('{{count}} duplicates skipped', { count: dupCount })}` : '')
-      )
-      if (failedCount === 0) {
-        setUploadQueue([])
-        setUploadProgress(null)
-        setUploadOpen(false)
-      }
-    } else if (dupCount > 0 && failedCount === 0) {
-      toast.info(t('All selected files were duplicates and skipped.'))
-      setUploadProgress(null)
-    }
+    setUploadQueue([])
+    setUploadOpen(false)
+    pendingJobsRef.current.push(job)
+    setUploadJobs((prev) => [...prev, job])
+    toast.info(
+      t('Queued {{count}} items for {{target}}', {
+        count: totalItems,
+        target: targetLabel,
+      })
+    )
+    void pumpUploadQueue()
   }
 
   const gallerySaveMutation = useMutation({
@@ -985,8 +1078,11 @@ export function GalleryPage() {
       setGlobalDragActive(false)
       if (!shouldHandle || !event.dataTransfer) return
       event.preventDefault()
+      const currentCol = activeCollectionRef.current
+      const targetId = currentCol?.editable ? currentCol.id : null
+      const targetVis = currentCol?.editable ? currentCol.visibility : undefined
       if (!requireAuth()) return
-      setUploadOpen(true)
+      openUploadForGallery(targetId, targetVis)
       void gatherDroppedFiles(event.dataTransfer).then(ingestEntries)
     }
     const onPaste = (event: ClipboardEvent) => {
@@ -998,8 +1094,11 @@ export function GalleryPage() {
         .map((item) => item.getAsFile())
         .filter((f): f is File => f !== null)
       if (files.length === 0) return
+      const currentCol = activeCollectionRef.current
+      const targetId = currentCol?.editable ? currentCol.id : null
+      const targetVis = currentCol?.editable ? currentCol.visibility : undefined
       if (!requireAuth()) return
-      setUploadOpen(true)
+      openUploadForGallery(targetId, targetVis)
       void ingestEntries(
         files.map((file, idx) => ({
           file,
@@ -1130,6 +1229,7 @@ export function GalleryPage() {
     }
   }, [
     requireAuth,
+    openUploadForGallery,
     ingestEntries,
     lightboxId,
     uploadOpen,
@@ -1161,6 +1261,7 @@ export function GalleryPage() {
   const lightboxArtwork = lightboxIndex >= 0 ? artworks[lightboxIndex] ?? null : null
 
   const activeCollection = collections.find((c) => String(c.id) === activeScope) ?? null
+  activeCollectionRef.current = activeCollection
   let scopeTitle = t('All artworks')
   if (activeScope === 'fav') scopeTitle = t('Favorites')
   else if (activeScope === 'recent') scopeTitle = t('Recent uploads')
@@ -1225,8 +1326,46 @@ export function GalleryPage() {
       .catch((error) => handleGalleryError(error))
   }
 
+  if (authQuery.isLoading) {
+    return (
+      <div className='gallery-shell bg-background min-h-svh w-full' aria-busy='true' />
+    )
+  }
+
+  if (!authUser) {
+    return (
+      <CommunityLoginWall
+        discordAvailable={discordAvailable}
+        turnstileEnabled={turnstileEnabled}
+        turnstileSiteKey={turnstileSiteKey}
+        signingIn={signingIn}
+        errorMessage={authErrorMessage}
+        onStartLogin={(token) => void handleStartDiscordLogin(token)}
+      />
+    )
+  }
+
   return (
     <MoyanPublicLayout
+      leftContent={
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-8 shrink-0 rounded-lg text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+          aria-label={t('Toggle gallery sidebar')}
+          aria-pressed={railOpen}
+          onClick={() => {
+            if (window.innerWidth <= 768) {
+              setMobileRailOpen((prev) => !prev)
+            } else {
+              setRailOpen((prev) => !prev)
+            }
+          }}
+        >
+          <PanelLeft className='size-4' aria-hidden='true' />
+        </Button>
+      }
       scrolledCenterContent={
         <GallerySearchBox
           compact
@@ -1256,13 +1395,6 @@ export function GalleryPage() {
             filterMeta={filterMeta}
             filterArtists={filterArtists}
             availableArtists={artistsQuery.data ?? []}
-            onToggleSidebar={() => {
-              if (window.innerWidth <= 768) {
-                setMobileRailOpen((prev) => !prev)
-              } else {
-                setRailOpen((prev) => !prev)
-              }
-            }}
             onSearchChange={setSearch}
             onToggleModel={(v) => toggleFilterValue(setFilterModels, v)}
             onToggleRatio={(v) => toggleFilterValue(setFilterRatios, v)}
@@ -1271,7 +1403,10 @@ export function GalleryPage() {
             onResetFilters={resetFilters}
             onOpenUpload={() => {
               const currentGal = activeCollection?.editable ? activeCollection.id : null
-              openUploadForGallery(currentGal)
+              const currentVis = activeCollection?.editable
+                ? activeCollection.visibility
+                : undefined
+              openUploadForGallery(currentGal, currentVis)
             }}
             onSignIn={() => {
               if (discordAvailable && !turnstileEnabled) {
@@ -1314,9 +1449,11 @@ export function GalleryPage() {
                 })
               }}
               onDropFilesToGallery={(dataTransfer, galleryId) => {
-                if (!requireAuth()) return
-                setUploadTargetGalleryId(galleryId)
-                setUploadOpen(true)
+                const targetCol = collections.find((c) => c.id === galleryId)
+                openUploadForGallery(
+                  galleryId,
+                  targetCol?.visibility
+                )
                 void gatherDroppedFiles(dataTransfer).then(ingestEntries)
               }}
             />
@@ -1624,6 +1761,11 @@ export function GalleryPage() {
               <h2 className='text-base font-semibold'>
                 {t('Drop files to upload to Community Gallery')}
               </h2>
+              {activeCollection?.editable ? (
+                <span className='rounded-full border border-[var(--gal-line-strong)] bg-[var(--gal-field)] px-2.5 py-0.5 font-mono text-xs text-[var(--gal-ink)]'>
+                  {activeCollection.name}
+                </span>
+              ) : null}
               <p className='text-xs text-[var(--gal-muted)]'>
                 {t(
                   'Supports PNG, JPEG, WebP, GIF, folders, ZIP/TAR archives, or Ctrl+V paste.'
@@ -1645,8 +1787,8 @@ export function GalleryPage() {
           dedup={uploadDedup}
           queue={uploadQueue}
           quota={quotaQuery.data ?? null}
-          isUploading={isUploading}
-          uploadProgress={uploadProgress}
+          isUploading={false}
+          uploadProgress={null}
           onTargetGalleryChange={setUploadTargetGalleryId}
           onVisibilityChange={setUploadVisibility}
           onToggleForceR18={() => {
@@ -1675,10 +1817,34 @@ export function GalleryPage() {
               if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
             }
             setUploadQueue([])
-            setUploadProgress(null)
           }}
           onAddEntries={(entries) => void ingestEntries(entries)}
-          onConfirmUpload={() => void handleConfirmUpload()}
+          onConfirmUpload={() => handleConfirmUpload()}
+        />
+
+        <UploadQueuePanel
+          jobs={uploadJobs}
+          liftAboveBatchBar={selectedIds.size > 0}
+          paused={queuePaused}
+          onSelectGallery={(galleryId) => setActiveScope(String(galleryId))}
+          onRemoveJob={(jobId) => {
+            cancelledJobIdsRef.current.add(jobId)
+            pendingJobsRef.current = pendingJobsRef.current.filter(
+              (j) => j.id !== jobId
+            )
+            setUploadJobs((prev) => prev.filter((j) => j.id !== jobId))
+          }}
+          onClearFinished={() => {
+            setUploadJobs((prev) =>
+              prev.filter(
+                (j) => j.status === 'queued' || j.status === 'uploading'
+              )
+            )
+          }}
+          onResumePaused={() => {
+            if (!requireAuth()) return
+            void pumpUploadQueue()
+          }}
         />
 
         <GalleryFormDialog

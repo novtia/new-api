@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { LogOut, PanelLeft, Search, SlidersHorizontal, Upload, X } from 'lucide-react'
+import { LogOut, Search, SlidersHorizontal, Upload, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -94,9 +94,9 @@ export function GallerySearchBox(props: GallerySearchBoxProps) {
     <div
       role='search'
       className={cn(
-        'flex items-center gap-2 transition-all',
+        'flex items-center gap-2 transition-[border-color,background-color,box-shadow] duration-150',
         props.compact
-          ? 'h-8 w-full max-w-[340px] rounded-xl border border-border/60 bg-background/70 px-2.5 backdrop-blur-md focus-within:border-border focus-within:bg-background focus-within:ring-2 focus-within:ring-foreground/5'
+          ? 'h-8 w-full max-w-[340px] rounded-xl border border-border/60 bg-background/90 px-2.5 focus-within:border-border focus-within:bg-background focus-within:ring-2 focus-within:ring-foreground/5'
           : 'h-9 rounded-xl border border-[var(--gal-line)] bg-[var(--gal-pop)]/85 px-3 shadow-[0_1px_2px_rgba(17,18,26,0.03)] backdrop-blur-md focus-within:border-[var(--gal-line-strong)] focus-within:bg-[var(--gal-pop)] focus-within:ring-2 focus-within:ring-[var(--gal-accent-soft)]'
       )}
     >
@@ -285,7 +285,6 @@ export function GallerySearchBox(props: GallerySearchBoxProps) {
 interface GalleryTopbarProps extends GallerySearchBoxProps {
   authUser: GalleryAuthUser | null
   signingIn?: boolean
-  onToggleSidebar: () => void
   onOpenUpload: () => void
   onSignIn: () => void
   onSignOut: () => void
@@ -299,21 +298,10 @@ export function GalleryTopbar(props: GalleryTopbarProps) {
     .toUpperCase()
 
   return (
-    <div className='grid h-11 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 max-sm:h-auto max-sm:grid-cols-[auto_1fr] max-sm:gap-y-2.5 md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)]'>
-      <div className='flex min-w-0 items-center gap-2'>
-        <Button
-          type='button'
-          variant='ghost'
-          size='icon'
-          className='size-8 shrink-0 rounded-lg border border-[var(--gal-line)] bg-[var(--gal-pop)]/80 text-[var(--gal-muted)] backdrop-blur-md hover:bg-[var(--gal-hover)] hover:text-[var(--gal-ink)]'
-          aria-label={t('Toggle gallery sidebar')}
-          onClick={props.onToggleSidebar}
-        >
-          <PanelLeft className='size-4' />
-        </Button>
-      </div>
+    <div className='grid h-11 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 max-sm:h-auto max-sm:gap-y-2.5 md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)]'>
+      <div className='hidden md:block' aria-hidden='true' />
 
-      <div className='relative w-full min-w-0 max-sm:order-3 max-sm:col-span-2'>
+      <div className='relative w-full min-w-0 max-sm:order-2 max-sm:col-span-2'>
         <GallerySearchBox
           search={props.search}
           filterModels={props.filterModels}
@@ -330,7 +318,7 @@ export function GalleryTopbar(props: GalleryTopbarProps) {
         />
       </div>
 
-      <div className='flex items-center justify-end gap-2'>
+      <div className='flex items-center justify-end gap-2 max-sm:col-span-2'>
         <Button
           type='button'
           size='sm'

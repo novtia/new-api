@@ -67,6 +67,7 @@ export interface PublicHeaderProps {
 export function PublicHeader(props: PublicHeaderProps) {
   const {
     navLinks,
+    leftContent,
     scrolledCenterContent,
     showThemeSwitch = true,
     showLanguageSwitcher = true,
@@ -129,7 +130,13 @@ export function PublicHeader(props: PublicHeaderProps) {
   if (loading) authContent = <Skeleton className='h-8 w-20 rounded-lg' />
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 20)
+    const onScroll = () => {
+      const y = window.scrollY
+      setScrolled((prev) => {
+        if (prev) return y > 12
+        return y > 32
+      })
+    }
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
@@ -205,10 +212,10 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   return (
     <>
-      <header className='pointer-events-none fixed inset-x-0 top-0 z-50'>
+      <header className='pointer-events-none fixed inset-x-0 top-0 z-50 transform-gpu'>
         <div
           className={cn(
-            'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+            'pointer-events-auto mx-auto transition-[max-width,padding] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
             scrolled
               ? cn(
                   'px-3 pt-3',
@@ -219,24 +226,29 @@ export function PublicHeader(props: PublicHeaderProps) {
         >
           <nav
             className={cn(
-              'gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+              'gap-2 transition-[height,padding,border-radius,background-color,box-shadow] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
               scrolled && scrolledCenterContent
                 ? 'grid grid-cols-[auto_1fr_auto] items-center lg:grid-cols-[1fr_auto_1fr]'
                 : 'flex items-center justify-between',
               scrolled
-                ? 'bg-background/60 ring-border/50 h-12 rounded-2xl pr-1.5 pl-4 shadow-[0_2px_16px_-6px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.02)] ring-[0.5px] backdrop-blur-2xl dark:shadow-[0_2px_16px_-6px_rgba(0,0,0,0.4)]'
+                ? cn(
+                    'bg-background/85 ring-border/60 h-12 rounded-2xl pr-1.5 shadow-[0_4px_20px_-8px_rgba(0,0,0,0.12),0_0_0_0.5px_rgba(0,0,0,0.03)] ring-[0.5px] backdrop-blur-md dark:bg-background/80 dark:shadow-[0_4px_20px_-8px_rgba(0,0,0,0.45)]',
+                    leftContent ? 'pl-2' : 'pl-4'
+                  )
                 : 'h-16 px-2'
             )}
           >
             {/* Logo */}
             <div
               className={cn(
-                '@container/system-brand flex min-w-0 items-center gap-1',
+                '@container/system-brand flex min-w-0 items-center',
+                leftContent ? 'gap-1.5' : 'gap-1',
                 scrolled && scrolledCenterContent
                   ? 'shrink-0 justify-self-start'
                   : 'flex-1 lg:min-w-36'
               )}
             >
+              {leftContent}
               <Link
                 to={homeUrl}
                 className='group flex min-w-0 items-center gap-2.5 select-none caret-transparent'
@@ -259,7 +271,7 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {scrolled && scrolledCenterContent ? (
-              <div className='hidden w-[clamp(240px,30vw,340px)] min-w-0 items-center justify-center justify-self-center md:flex'>
+              <div className='animate-in fade-in-0 zoom-in-95 hidden w-[clamp(240px,30vw,340px)] min-w-0 items-center justify-center justify-self-center duration-200 md:flex motion-reduce:animate-none'>
                 {scrolledCenterContent}
               </div>
             ) : null}

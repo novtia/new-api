@@ -38,7 +38,11 @@ import { EndpointGuideRail } from './components/endpoint-guide-rail'
 import { PoolHeader } from './components/pool-header'
 import { TokenLogsSection } from './components/token-logs-section'
 import { UsageReportSection } from './components/usage-report-section'
-import { CLAIM_ERROR_KEYS, PUBLIC_POOL_DISCORD_URL } from './constants'
+import {
+  CLAIM_ERROR_KEYS,
+  PUBLIC_POOL_DISCORD_NAME,
+  PUBLIC_POOL_DISCORD_URL,
+} from './constants'
 import {
   clearSavedPoolKey,
   loadSavedPoolKey,
@@ -471,7 +475,7 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
               rel='noopener noreferrer'
               className='hover:text-foreground underline underline-offset-4'
             >
-              odysseia
+              {PUBLIC_POOL_DISCORD_NAME}
             </a>
             <span>LLM / NovelAI</span>
           </div>

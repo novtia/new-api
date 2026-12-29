@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/gallery"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -85,7 +86,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "GalleryS3SecretConfigured" || k == gallery.OptionStorageMounts {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -109,6 +110,9 @@ func GetOptions(c *gin.Context) {
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
 	})
 	common.OptionMapRWMutex.Unlock()
+	options = append(options, &model.Option{
+		Key: "GalleryS3SecretConfigured", Value: strconv.FormatBool(strings.TrimSpace(gallery.LoadConfig().S3.SecretAccessKey) != ""),
+	})
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
 	for key, values := range map[string]map[string]string{
@@ -397,6 +401,33 @@ func UpdateOption(c *gin.Context) {
 		if err != nil {
 			common.ApiError(c, err)
 			return
+		}
+	case gallery.OptionStorageMounts:
+		common.ApiErrorT(c, "Gallery storage mounts must be updated through the storage mount API")
+		return
+	case gallery.OptionStorageBackend:
+		val := strings.ToLower(strings.TrimSpace(option.Value.(string)))
+		if val != "local" && val != "s3" {
+			common.ApiErrorT(c, "Invalid storage backend")
+			return
+		}
+		option.Value = val
+	case gallery.OptionS3Endpoint:
+		val := strings.TrimSpace(option.Value.(string))
+		if val != "" && !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
+			common.ApiErrorT(c, "Provide a valid URL starting with http:// or https://")
+			return
+		}
+		option.Value = strings.TrimRight(val, "/")
+	case gallery.OptionMaxTotalBytes:
+		val := strings.TrimSpace(option.Value.(string))
+		if val != "" {
+			parsed, parseErr := strconv.ParseInt(val, 10, 64)
+			if parseErr != nil || parsed < 0 {
+				common.ApiErrorT(c, "Invalid storage budget")
+				return
+			}
+			option.Value = strconv.FormatInt(parsed, 10)
 		}
 	case "console_setting.uptime_kuma_groups":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "UptimeKumaGroups")

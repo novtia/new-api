@@ -379,6 +379,14 @@ export type OperationsSettings = {
   WorkerUrl: string
   WorkerValidKey: string
   WorkerAllowHttpImageRequestEnabled: boolean
+  GalleryStorageBackend: 'local' | 's3'
+  GalleryS3Endpoint: string
+  GalleryS3Region: string
+  GalleryS3Bucket: string
+  GalleryS3Prefix: string
+  GalleryS3AccessKeyId: string
+  GalleryS3SecretConfigured: boolean
+  GalleryMaxTotalBytes: string
   LogConsumeEnabled: boolean
   'log_setting.user_export_enabled': boolean
   'log_setting.max_range_days': number

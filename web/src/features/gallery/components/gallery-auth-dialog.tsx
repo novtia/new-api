@@ -26,7 +26,10 @@ import { DiscordIcon } from '@/components/discord-icon'
 import { Turnstile } from '@/components/turnstile'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { PUBLIC_POOL_DISCORD_URL } from '@/features/public-pool/constants'
+import {
+  PUBLIC_POOL_DISCORD_LABEL,
+  PUBLIC_POOL_DISCORD_URL,
+} from '@/features/public-pool/constants'
 
 interface GalleryAuthDialogProps {
   open: boolean
@@ -65,7 +68,7 @@ export function GalleryAuthDialog(props: GalleryAuthDialogProps) {
       }}
       title={t('Sign in with Discord')}
       description={t(
-        'Community Gallery uses your odysseia Discord account, separate from New API accounts.'
+        'Community Gallery uses your community Discord account, separate from New API accounts.'
       )}
       contentClassName='sm:max-w-md'
       contentHeight='auto'
@@ -81,14 +84,14 @@ export function GalleryAuthDialog(props: GalleryAuthDialogProps) {
             rel='noopener noreferrer'
             className='text-primary underline underline-offset-4'
           >
-            discord.gg/odysseia
+            {PUBLIC_POOL_DISCORD_LABEL}
           </a>
         </div>
 
         <ul className='text-muted-foreground list-disc space-y-1.5 pl-5 text-xs leading-relaxed'>
           <li>
             {t(
-              'You must be a member of the odysseia Discord server (account age >= 7 days, joined >= 3 days).'
+              'You must be a member of the community Discord server (account age >= 7 days).'
             )}
           </li>
           <li>

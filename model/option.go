@@ -88,6 +88,15 @@ func InitOptionMap() {
 	common.OptionMap["WorkerUrl"] = system_setting.WorkerUrl
 	common.OptionMap["WorkerValidKey"] = system_setting.WorkerValidKey
 	common.OptionMap["WorkerAllowHttpImageRequestEnabled"] = strconv.FormatBool(system_setting.WorkerAllowHttpImageRequestEnabled)
+	common.OptionMap["GalleryStorageMounts"] = ""
+	common.OptionMap["GalleryStorageBackend"] = "local"
+	common.OptionMap["GalleryS3Endpoint"] = ""
+	common.OptionMap["GalleryS3Region"] = ""
+	common.OptionMap["GalleryS3Bucket"] = ""
+	common.OptionMap["GalleryS3Prefix"] = ""
+	common.OptionMap["GalleryS3AccessKeyId"] = ""
+	common.OptionMap["GalleryS3SecretKey"] = ""
+	common.OptionMap["GalleryMaxTotalBytes"] = "0"
 	common.OptionMap["PayAddress"] = ""
 	common.OptionMap["CustomCallbackAddress"] = ""
 	common.OptionMap["EpayId"] = ""

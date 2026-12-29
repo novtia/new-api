@@ -126,7 +126,6 @@ export function UploadDialog(props: UploadDialogProps) {
               type='button'
               variant='outline'
               size='sm'
-              disabled={props.isUploading}
               onClick={() => props.onOpenChange(false)}
             >
               {t('Cancel')}
@@ -134,14 +133,12 @@ export function UploadDialog(props: UploadDialogProps) {
             <Button
               type='button'
               size='sm'
-              disabled={readyCount === 0 || props.isUploading}
+              disabled={readyCount === 0}
               onClick={props.onConfirmUpload}
             >
-              {props.isUploading
-                ? t('Uploading...')
-                : t('Publish ({{count}})', {
-                    count: formatNumber(readyCount, locale),
-                  })}
+              {t('Add to queue ({{count}})', {
+                count: formatNumber(readyCount, locale),
+              })}
             </Button>
           </div>
         </div>
@@ -369,6 +366,11 @@ export function UploadDialog(props: UploadDialogProps) {
             />
             <span>{t('Skip duplicate files in my uploads (SHA-256)')}</span>
           </label>
+          <p className='text-[11px] text-muted-foreground'>
+            {t(
+              'Uploads continue in the background queue so you can switch galleries and queue more files right away.'
+            )}
+          </p>
         </div>
 
         {props.uploadProgress ? (

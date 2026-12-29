@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
@@ -21,9 +22,9 @@ import (
 )
 
 var (
-	galleryStorageOnce sync.Once
+	galleryStorageMu   sync.RWMutex
+	galleryStorageSig  string
 	galleryStorageInst gallery.GalleryStorage
-	galleryStorageErr  error
 	galleryLimiter     common.InMemoryRateLimiter
 )
 
@@ -32,11 +33,30 @@ func init() {
 }
 
 func GetGalleryStorage() (gallery.GalleryStorage, error) {
-	galleryStorageOnce.Do(func() {
-		cfg := gallery.LoadConfig()
-		galleryStorageInst, galleryStorageErr = gallery.NewLocalDiskStorage(cfg.StorageDir)
-	})
-	return galleryStorageInst, galleryStorageErr
+	cfg := gallery.LoadConfig()
+	sig := cfg.StorageSignature()
+
+	galleryStorageMu.RLock()
+	if galleryStorageInst != nil && galleryStorageSig == sig {
+		inst := galleryStorageInst
+		galleryStorageMu.RUnlock()
+		return inst, nil
+	}
+	galleryStorageMu.RUnlock()
+
+	galleryStorageMu.Lock()
+	defer galleryStorageMu.Unlock()
+	if galleryStorageInst != nil && galleryStorageSig == sig {
+		return galleryStorageInst, nil
+	}
+
+	next, err := gallery.NewMultiGalleryStorage(cfg.StorageDir, cfg.Mounts)
+	if err != nil {
+		return nil, err
+	}
+	galleryStorageInst = next
+	galleryStorageSig = sig
+	return next, nil
 }
 
 type GalleryArtworkDTO struct {
@@ -209,6 +229,59 @@ func galleryQuotaError(c *gin.Context, err error) {
 	}
 }
 
+// GetGalleryShowcase returns randomized public SFW thumbnail URLs strictly for
+// the pre-login mosaic wall, with no prompts, filenames, authors, or R18/private items.
+func GetGalleryShowcase(c *gin.Context) {
+	ip := publicKeyClientIP(c)
+	if !galleryLimiter.Request("gal-showcase:"+ip, 60, 60) {
+		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests. Please try again later."))
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 80 {
+		limit = 80
+	}
+	var rows []struct {
+		Id     int `gorm:"column:id"`
+		Width  int `gorm:"column:width"`
+		Height int `gorm:"column:height"`
+	}
+	if err := model.DB.Model(&model.GalleryArtwork{}).
+		Select("id", "width", "height").
+		Where("effective_visibility = ? AND is_r18 = ? AND thumb_key <> ''", model.GalleryVisibilityPublic, false).
+		Order("id desc").
+		Limit(1000).
+		Scan(&rows).Error; err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	rand.Shuffle(len(rows), func(i, j int) {
+		rows[i], rows[j] = rows[j], rows[i]
+	})
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	type showcaseItem struct {
+		Id       int    `json:"id"`
+		ThumbURL string `json:"thumb_url"`
+		Width    int    `json:"width"`
+		Height   int    `json:"height"`
+	}
+	items := make([]showcaseItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, showcaseItem{
+			Id:       r.Id,
+			ThumbURL: gallery.SignShowcaseThumbURL(r.Id),
+			Width:    r.Width,
+			Height:   r.Height,
+		})
+	}
+	common.ApiSuccess(c, gin.H{"items": items})
+}
+
 func GetGalleryQuota(c *gin.Context) {
 	viewerID, _ := galleryViewer(c)
 	cfg := gallery.LoadConfig()
@@ -217,7 +290,10 @@ func GetGalleryQuota(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	disk := gallery.StatDisk(cfg.StorageDir)
+	var disk gallery.DiskStats
+	if cfg.UseLocalDisk() {
+		disk = gallery.StatDisk(cfg.StorageDir)
+	}
 	snap := gallery.BuildQuotaSnapshot(cfg, usage, disk)
 	common.ApiSuccess(c, snap)
 }
@@ -796,7 +872,10 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 	}
 
 	totalBytes := int64(len(rawBytes)) + int64(len(validated.ThumbData))
-	disk := gallery.StatDisk(cfg.StorageDir)
+	var disk gallery.DiskStats
+	if cfg.UseLocalDisk() {
+		disk = gallery.StatDisk(cfg.StorageDir)
+	}
 	title := strings.TrimSuffix(displayName, filepath.Ext(displayName))
 	if len([]rune(title)) > 120 {
 		title = string([]rune(title)[:120])

@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { PublicPoolType } from './types'
 
-export const PUBLIC_POOL_DISCORD_URL = 'https://discord.gg/odysseia'
+export const PUBLIC_POOL_DISCORD_URL = 'https://discord.gg/VFvPH5Xfn'
+export const PUBLIC_POOL_DISCORD_LABEL = 'discord.gg/VFvPH5Xfn'
+export const PUBLIC_POOL_DISCORD_NAME = 'novelai画师串打野小团体'
 export const SAVED_KEY_TTL_DAYS = 30
 export const SAVED_KEY_TTL_MS = SAVED_KEY_TTL_DAYS * 86400 * 1000
 export const LEGACY_LLM_STORAGE_KEY = 'moyan_public_key'
@@ -36,11 +38,11 @@ export const CLAIM_ERROR_KEYS: Record<string, string> = {
   denied: 'Discord authorization was canceled.',
   discord_error: 'Failed to communicate with Discord. Please try again later.',
   not_member:
-    'Your Discord account is not in the odysseia server. Join discord.gg/odysseia first.',
+    'Your Discord account is not in the required Discord server. Please join first.',
   account_too_new:
     'Your Discord account is too new (must be at least 7 days old).',
   joined_too_recent:
-    'You joined the odysseia server too recently (must be at least 3 days).',
+    'You joined the Discord server too recently. Please try again later.',
   banned: 'This Discord account has been banned from claiming keys.',
   ip_limit:
     'Too many keys have been claimed from this network today. Try again tomorrow.',

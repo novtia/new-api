@@ -137,6 +137,7 @@ type publicKeyState struct {
 	poolType  string
 	purpose   string
 	nonceHash string
+	returnTo  string
 }
 
 type publicKeyTicket struct {

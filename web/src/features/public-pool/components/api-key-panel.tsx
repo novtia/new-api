@@ -31,6 +31,7 @@ import { Label } from '@/components/ui/label'
 import { toIntlLocale } from '@/i18n/languages'
 
 import {
+  PUBLIC_POOL_DISCORD_LABEL,
   PUBLIC_POOL_DISCORD_URL,
   SAVED_KEY_TTL_DAYS,
 } from '../constants'
@@ -105,7 +106,7 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
   const rules = isNovelAI
     ? [
         t(
-          'You must be a member of the odysseia Discord server (account age >= 7 days, joined >= 3 days).'
+          'You must be a member of the community Discord server (account age >= 7 days).'
         ),
         t(
           'Keep NovelAI native endpoint paths and JSON payloads; only replace the base URL and Bearer key.'
@@ -130,7 +131,7 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
       ]
     : [
         t(
-          'You must be a member of the odysseia Discord server (account age >= 7 days, joined >= 3 days).'
+          'You must be a member of the community Discord server (account age >= 7 days).'
         ),
         t(
           'Daily cap: {{cap}}{{requests}}{{images}}, resets at 00:00 Asia/Shanghai. Burst traffic may be throttled.',
@@ -400,7 +401,7 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
               rel='noopener noreferrer'
               className='text-primary text-xs underline underline-offset-4'
             >
-              discord.gg/odysseia
+              {PUBLIC_POOL_DISCORD_LABEL}
             </a>
           </div>
 

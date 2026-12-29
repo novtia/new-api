@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import {
+  ArrowUp,
   Check,
   Columns3,
   Eye,
@@ -163,11 +164,16 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
   } | null>(null)
   const [containerWidth, setContainerWidth] = useState(1200)
   const [scrollbarBox, setScrollbarBox] = useState<{
-    left: number
     visible: boolean
+    showBackToTop: boolean
     thumbHeight: number
     thumbTop: number
-  }>({ left: 0, visible: false, thumbHeight: 0, thumbTop: 0 })
+  }>({
+    visible: false,
+    showBackToTop: false,
+    thumbHeight: 0,
+    thumbTop: 0,
+  })
   const [draggingId, setDraggingId] = useState<number | null>(null)
   const [dragOver, setDragOver] = useState<{
     id: number
@@ -208,17 +214,16 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
         setScrollbarBox((prev) => (prev.visible ? { ...prev, visible: false } : prev))
         return
       }
-      const rect = el.getBoundingClientRect()
-      const trackTop = 84
-      const trackBottom = 24
-      const trackH = Math.max(80, window.innerHeight - trackTop - trackBottom)
+      const trackH =
+        trackRef.current && trackRef.current.getBoundingClientRect().height > 0
+          ? trackRef.current.getBoundingClientRect().height
+          : Math.max(80, window.innerHeight - 84 - 68)
       const thumbH = Math.max(36, Math.round(trackH * (window.innerHeight / doc.scrollHeight)))
       const maxThumbTop = Math.max(0, trackH - thumbH)
       const ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll))
-      const left = Math.min(window.innerWidth - 14, Math.round(rect.right + 10))
       setScrollbarBox({
-        left,
         visible: true,
+        showBackToTop: window.scrollY > 300,
         thumbHeight: thumbH,
         thumbTop: Math.round(ratio * maxThumbTop),
       })
@@ -904,106 +909,135 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
         </div>
       </div>
 
-      <div ref={containerRef} className='w-full'>
-        {bodyContent}
+      <div className='flex w-full items-start'>
+        <div className='flex min-w-0 flex-1 flex-col'>
+          <div ref={containerRef} className='w-full'>
+            {bodyContent}
+          </div>
+
+          {props.isFetchingNextPage ? (
+            <div
+              role='status'
+              aria-live='polite'
+              className='flex items-center justify-center gap-2 py-8 text-xs text-[var(--gal-muted)]'
+            >
+              <Loader2 className='size-3.5 animate-spin' aria-hidden='true' />
+              <span>{t('Loading more artworks...')}</span>
+            </div>
+          ) : null}
+
+          {!props.isLoading &&
+          !props.isError &&
+          !props.hasNextPage &&
+          props.artworks.length > 0 ? (
+            <div className='py-8 text-center font-mono text-[11px] text-[var(--gal-muted)]'>
+              {t('All {{count}} artworks loaded', {
+                count: formatNumber(props.total || props.artworks.length, locale),
+              })}
+            </div>
+          ) : null}
+        </div>
+
+        <div className='ml-2 hidden w-8 shrink-0 flex-col items-center md:sticky md:top-[84px] md:flex md:h-[calc(100svh-108px)]'>
+          {scrollbarBox.visible ? (
+            <>
+              <div
+                ref={trackRef}
+                aria-hidden='true'
+                className='gal-side-scrollbar min-h-0 w-2.5 flex-1 cursor-pointer'
+                onPointerDown={(event) => {
+                  if (event.target === thumbRef.current) return
+                  const track = trackRef.current
+                  if (!track) return
+                  const rect = track.getBoundingClientRect()
+                  const maxScroll = Math.max(
+                    0,
+                    document.documentElement.scrollHeight - window.innerHeight
+                  )
+                  const clickRatio = Math.min(
+                    1,
+                    Math.max(
+                      0,
+                      (event.clientY - rect.top) / Math.max(1, rect.height)
+                    )
+                  )
+                  window.scrollTo({ top: clickRatio * maxScroll })
+                }}
+              >
+                <div
+                  ref={thumbRef}
+                  className='gal-side-scrollbar-thumb w-full cursor-grab rounded-full active:cursor-grabbing'
+                  style={{
+                    height: scrollbarBox.thumbHeight,
+                    transform: `translate3d(0, ${scrollbarBox.thumbTop}px, 0)`,
+                  }}
+                  onPointerDown={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    const track = trackRef.current
+                    if (!track) return
+                    const trackH = track.getBoundingClientRect().height
+                    const maxThumbTop = Math.max(
+                      1,
+                      trackH - scrollbarBox.thumbHeight
+                    )
+                    const maxScroll = Math.max(
+                      0,
+                      document.documentElement.scrollHeight - window.innerHeight
+                    )
+                    dragStateRef.current = {
+                      startY: event.clientY,
+                      startScrollY: window.scrollY,
+                      maxScroll,
+                      maxThumbTop,
+                    }
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                  }}
+                  onPointerMove={(event) => {
+                    const drag = dragStateRef.current
+                    if (!drag) return
+                    const dy = event.clientY - drag.startY
+                    const nextScrollY = Math.min(
+                      drag.maxScroll,
+                      Math.max(
+                        0,
+                        drag.startScrollY +
+                          (dy / drag.maxThumbTop) * drag.maxScroll
+                      )
+                    )
+                    window.scrollTo({ top: nextScrollY })
+                  }}
+                  onPointerUp={(event) => {
+                    if (!dragStateRef.current) return
+                    dragStateRef.current = null
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId)
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    dragStateRef.current = null
+                  }}
+                />
+              </div>
+              {scrollbarBox.showBackToTop ? (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  aria-label={t('Back to top')}
+                  title={t('Back to top')}
+                  className='mt-2.5 size-8 shrink-0 rounded-full border border-[var(--gal-line-strong)] bg-[var(--gal-pop)]/90 text-[var(--gal-ink-2)] shadow-sm backdrop-blur-md transition-[background-color,color] duration-150 hover:bg-[var(--gal-hover)] hover:text-[var(--gal-ink)]'
+                  onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                >
+                  <ArrowUp className='size-4' aria-hidden='true' />
+                </Button>
+              ) : (
+                <div className='mt-2.5 size-8 shrink-0' aria-hidden='true' />
+              )}
+            </>
+          ) : null}
+        </div>
       </div>
-
-      {props.isFetchingNextPage ? (
-        <div
-          role='status'
-          aria-live='polite'
-          className='flex items-center justify-center gap-2 py-8 text-xs text-[var(--gal-muted)]'
-        >
-          <Loader2 className='size-3.5 animate-spin' aria-hidden='true' />
-          <span>{t('Loading more artworks...')}</span>
-        </div>
-      ) : null}
-
-      {!props.isLoading &&
-      !props.isError &&
-      !props.hasNextPage &&
-      props.artworks.length > 0 ? (
-        <div className='py-8 text-center font-mono text-[11px] text-[var(--gal-muted)]'>
-          {t('All {{count}} artworks loaded', {
-            count: formatNumber(props.total || props.artworks.length, locale),
-          })}
-        </div>
-      ) : null}
-
-      {scrollbarBox.visible ? (
-        <div
-          ref={trackRef}
-          aria-hidden='true'
-          className='gal-side-scrollbar fixed top-[84px] bottom-6 z-30 w-2.5 cursor-pointer'
-          style={{ left: scrollbarBox.left }}
-          onPointerDown={(event) => {
-            if (event.target === thumbRef.current) return
-            const track = trackRef.current
-            if (!track) return
-            const rect = track.getBoundingClientRect()
-            const maxScroll = Math.max(
-              0,
-              document.documentElement.scrollHeight - window.innerHeight
-            )
-            const clickRatio = Math.min(
-              1,
-              Math.max(0, (event.clientY - rect.top) / Math.max(1, rect.height))
-            )
-            window.scrollTo({ top: clickRatio * maxScroll })
-          }}
-        >
-          <div
-            ref={thumbRef}
-            className='gal-side-scrollbar-thumb w-full cursor-grab rounded-full active:cursor-grabbing'
-            style={{
-              height: scrollbarBox.thumbHeight,
-              transform: `translate3d(0, ${scrollbarBox.thumbTop}px, 0)`,
-            }}
-            onPointerDown={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-              const track = trackRef.current
-              if (!track) return
-              const trackH = track.getBoundingClientRect().height
-              const maxThumbTop = Math.max(1, trackH - scrollbarBox.thumbHeight)
-              const maxScroll = Math.max(
-                0,
-                document.documentElement.scrollHeight - window.innerHeight
-              )
-              dragStateRef.current = {
-                startY: event.clientY,
-                startScrollY: window.scrollY,
-                maxScroll,
-                maxThumbTop,
-              }
-              event.currentTarget.setPointerCapture(event.pointerId)
-            }}
-            onPointerMove={(event) => {
-              const drag = dragStateRef.current
-              if (!drag) return
-              const dy = event.clientY - drag.startY
-              const nextScrollY = Math.min(
-                drag.maxScroll,
-                Math.max(
-                  0,
-                  drag.startScrollY + (dy / drag.maxThumbTop) * drag.maxScroll
-                )
-              )
-              window.scrollTo({ top: nextScrollY })
-            }}
-            onPointerUp={(event) => {
-              if (!dragStateRef.current) return
-              dragStateRef.current = null
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                event.currentTarget.releasePointerCapture(event.pointerId)
-              }
-            }}
-            onPointerCancel={() => {
-              dragStateRef.current = null
-            }}
-          />
-        </div>
-      ) : null}
     </div>
   )
 }

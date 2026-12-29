@@ -2,11 +2,11 @@ package router
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/model"
@@ -43,15 +43,33 @@ func serveGalleryMedia(variant string) gin.HandlerFunc {
 			return
 		}
 		isPrivate := art.EffectiveVisibility == model.GalleryVisibilityPrivate
-		if isPrivate {
-			if !gallery.VerifyMediaSignature(art.Id, variant, c.Query("exp"), c.Query("sig")) {
-				c.Status(http.StatusNotFound)
+		isShowcase := variant == "thumb" &&
+			c.Query("mode") == "showcase" &&
+			!isPrivate &&
+			!art.IsR18 &&
+			gallery.VerifyShowcaseSignature(art.Id, c.Query("exp"), c.Query("sig"))
+		if isShowcase {
+			c.Header("Cache-Control", "public, max-age=600")
+		} else {
+			user, ok := controller.ResolveGallerySession(c)
+			if !ok {
+				if isPrivate {
+					c.Status(http.StatusNotFound)
+				} else {
+					c.Status(http.StatusUnauthorized)
+				}
 				return
 			}
-			c.Header("Cache-Control", "private, max-age=300")
-			c.Header("Referrer-Policy", "no-referrer")
-		} else {
-			c.Header("Cache-Control", "public, max-age=86400, immutable")
+			if isPrivate {
+				if user.Id != art.OwnerId || !gallery.VerifyMediaSignature(art.Id, variant, c.Query("exp"), c.Query("sig")) {
+					c.Status(http.StatusNotFound)
+					return
+				}
+				c.Header("Cache-Control", "private, max-age=300")
+				c.Header("Referrer-Policy", "no-referrer")
+			} else {
+				c.Header("Cache-Control", "private, max-age=86400")
+			}
 		}
 		c.Header("X-Content-Type-Options", "nosniff")
 
@@ -62,32 +80,35 @@ func serveGalleryMedia(variant string) gin.HandlerFunc {
 		}
 
 		if variant == "thumb" && art.ThumbKey != "" {
-			f, err := store.OpenThumb(art.ThumbKey)
+			rc, size, modTime, err := store.OpenThumb(c.Request.Context(), art.ThumbKey)
 			if err != nil {
 				c.Status(http.StatusNotFound)
 				return
 			}
-			defer f.Close()
-			var modTime time.Time
-			if fi, err := f.Stat(); err == nil {
-				modTime = fi.ModTime()
-			}
+			defer rc.Close()
 			c.Header("Content-Type", "image/jpeg")
 			c.Header("Content-Disposition", "inline")
-			http.ServeContent(c.Writer, c.Request, art.ThumbKey, modTime, f)
+			if rs, ok := rc.(io.ReadSeeker); ok {
+				http.ServeContent(c.Writer, c.Request, art.ThumbKey, modTime, rs)
+				return
+			}
+			if !modTime.IsZero() {
+				c.Header("Last-Modified", modTime.UTC().Format(http.TimeFormat))
+			}
+			if size >= 0 {
+				c.Header("Content-Length", strconv.FormatInt(size, 10))
+			}
+			c.Status(http.StatusOK)
+			_, _ = io.Copy(c.Writer, rc)
 			return
 		}
 
-		f, err := store.OpenOriginal(art.StorageKey)
+		rc, size, modTime, err := store.OpenOriginal(c.Request.Context(), art.StorageKey)
 		if err != nil {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		defer f.Close()
-		var modTime time.Time
-		if fi, err := f.Stat(); err == nil {
-			modTime = fi.ModTime()
-		}
+		defer rc.Close()
 		c.Header("Content-Type", art.MimeType)
 		if c.Query("download") == "1" {
 			safeName := sanitizeDownloadFilename(art.OriginalFilename)
@@ -95,6 +116,17 @@ func serveGalleryMedia(variant string) gin.HandlerFunc {
 		} else {
 			c.Header("Content-Disposition", "inline")
 		}
-		http.ServeContent(c.Writer, c.Request, art.StorageKey, modTime, f)
+		if rs, ok := rc.(io.ReadSeeker); ok {
+			http.ServeContent(c.Writer, c.Request, art.StorageKey, modTime, rs)
+			return
+		}
+		if !modTime.IsZero() {
+			c.Header("Last-Modified", modTime.UTC().Format(http.TimeFormat))
+		}
+		if size >= 0 {
+			c.Header("Content-Length", strconv.FormatInt(size, 10))
+		}
+		c.Status(http.StatusOK)
+		_, _ = io.Copy(c.Writer, rc)
 	}
 }

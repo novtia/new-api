@@ -1,22 +1,29 @@
 package gallery
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/google/uuid"
 )
 
-var validObjectKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$`)
+var (
+	validObjectKey    = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$`)
+	ErrObjectNotFound = errors.New("gallery object not found")
+	ErrNoActiveStore  = errors.New("no active gallery storage mount is enabled")
+)
 
 type GalleryStorage interface {
 	PutOriginal(ext string, data []byte) (key string, err error)
 	PutThumb(data []byte) (key string, err error)
-	OpenOriginal(key string) (*os.File, error)
-	OpenThumb(key string) (*os.File, error)
+	OpenOriginal(ctx context.Context, key string) (io.ReadCloser, int64, time.Time, error)
+	OpenThumb(ctx context.Context, key string) (io.ReadCloser, int64, time.Time, error)
 	DeleteOriginal(key string) error
 	DeleteThumb(key string) error
 	RootDir() string
@@ -96,20 +103,40 @@ func (s *LocalDiskStorage) PutThumb(data []byte) (string, error) {
 	return s.writeAtomic("thumb", "jpg", data)
 }
 
-func (s *LocalDiskStorage) OpenOriginal(key string) (*os.File, error) {
+func (s *LocalDiskStorage) OpenOriginal(_ context.Context, key string) (io.ReadCloser, int64, time.Time, error) {
 	p, err := s.safePath("orig", key)
 	if err != nil {
-		return nil, err
+		return nil, 0, time.Time{}, err
 	}
-	return os.Open(p)
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	var size int64 = -1
+	var modTime time.Time
+	if fi, err := f.Stat(); err == nil {
+		size = fi.Size()
+		modTime = fi.ModTime()
+	}
+	return f, size, modTime, nil
 }
 
-func (s *LocalDiskStorage) OpenThumb(key string) (*os.File, error) {
+func (s *LocalDiskStorage) OpenThumb(_ context.Context, key string) (io.ReadCloser, int64, time.Time, error) {
 	p, err := s.safePath("thumb", key)
 	if err != nil {
-		return nil, err
+		return nil, 0, time.Time{}, err
 	}
-	return os.Open(p)
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	var size int64 = -1
+	var modTime time.Time
+	if fi, err := f.Stat(); err == nil {
+		size = fi.Size()
+		modTime = fi.ModTime()
+	}
+	return f, size, modTime, nil
 }
 
 func (s *LocalDiskStorage) DeleteOriginal(key string) error {

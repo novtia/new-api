@@ -18,8 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
 
+import { CommunityAuthGate } from '@/features/gallery/components/community-login-wall'
 import { PublicPoolPage } from '@/features/public-pool'
 
 export const Route = createFileRoute('/balance/llm')({
-  component: () => <PublicPoolPage poolType='llm' />,
+  component: () => (
+    <CommunityAuthGate returnTo='/balance/llm'>
+      <PublicPoolPage poolType='llm' />
+    </CommunityAuthGate>
+  ),
 })

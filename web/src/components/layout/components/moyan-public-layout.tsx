@@ -28,6 +28,7 @@ import { PublicLayout } from './public-layout'
 
 export interface MoyanPublicLayoutProps {
   children: ReactNode
+  leftContent?: ReactNode
   scrolledCenterContent?: ReactNode
 }
 
@@ -62,6 +63,7 @@ export function MoyanPublicLayout(props: MoyanPublicLayoutProps) {
       headerProps={{
         homeUrl: '/novelai',
         showVersionBadge: false,
+        leftContent: props.leftContent,
         scrolledCenterContent: props.scrolledCenterContent,
       }}
     >

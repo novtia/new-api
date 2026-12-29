@@ -24,7 +24,7 @@ export interface ExtractedZipFile {
 }
 
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i
-const MAX_ZIP_ENTRIES = 200
+const MAX_ZIP_ENTRIES = 2000
 const MAX_EXTRACTED_BYTES = 500 * 1024 * 1024
 
 function decodeLatin1(bytes: Uint8Array): string {
@@ -81,6 +81,7 @@ export async function extractZipImagesClient(
     localOffset: number
   }> = []
 
+  let skipped = 0
   for (let i = 0; i < totalEntries; i += 1) {
     if (ptr + 46 > bytes.length || view.getUint32(ptr, true) !== 0x02014b50) {
       break
@@ -107,11 +108,12 @@ export async function extractZipImagesClient(
     }
     if (tasks.length < MAX_ZIP_ENTRIES) {
       tasks.push({ name, method, compSize, localOffset })
+    } else {
+      skipped += 1
     }
   }
 
   const files: ExtractedZipFile[] = []
-  let skipped = 0
   let extractedTotal = 0
 
   for (const task of tasks) {

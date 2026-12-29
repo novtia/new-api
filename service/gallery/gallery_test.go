@@ -5,10 +5,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"unicode/utf16"
 
@@ -262,6 +267,24 @@ func TestArchiveSafetyAndExtraction(t *testing.T) {
 	assert.Equal(t, "test.png", entries[0].Filename)
 	assert.Equal(t, "folder_a", entries[0].SuggestedGallery)
 
+	// Valid ZIP exceeding the previous 200-image cap (with non-image sidecars) extracts cleanly.
+	var largeZipBuf bytes.Buffer
+	lzw := zip.NewWriter(&largeZipBuf)
+	for i := range 205 {
+		imgEntry, err := lzw.Create(fmt.Sprintf("set/img_%03d.png", i))
+		require.NoError(t, err)
+		_, err = imgEntry.Write(pngBytes)
+		require.NoError(t, err)
+		metaEntry, err := lzw.Create(fmt.Sprintf("set/img_%03d.json", i))
+		require.NoError(t, err)
+		_, err = metaEntry.Write([]byte(`{}`))
+		require.NoError(t, err)
+	}
+	require.NoError(t, lzw.Close())
+	largeEntries, err := ExtractArchiveImages(cfg, "large.zip", largeZipBuf.Bytes())
+	require.NoError(t, err)
+	assert.Len(t, largeEntries, 205)
+
 	// Path traversal in ZIP must be rejected.
 	var badZip bytes.Buffer
 	bzw := zip.NewWriter(&badZip)
@@ -315,4 +338,244 @@ func TestSignedMediaURLVerification(t *testing.T) {
 	assert.False(t, VerifyMediaSignature(43, "file", exp, sig))
 	assert.False(t, VerifyMediaSignature(42, "thumb", exp, sig))
 	assert.False(t, VerifyMediaSignature(42, "file", "1000", sig))
+
+	showcaseURL := SignShowcaseThumbURL(42)
+	assert.Contains(t, showcaseURL, "/api/gallery-media/42/thumb?")
+	assert.Contains(t, showcaseURL, "mode=showcase")
+	var scExp, scSig string
+	scParts := bytes.Split([]byte(showcaseURL), []byte("?"))
+	require.Len(t, scParts, 2)
+	for _, kv := range bytes.Split(scParts[1], []byte("&")) {
+		k, v, _ := bytes.Cut(kv, []byte("="))
+		if string(k) == "exp" {
+			scExp = string(v)
+		}
+		if string(k) == "sig" {
+			scSig = string(v)
+		}
+	}
+	assert.True(t, VerifyShowcaseSignature(42, scExp, scSig))
+	assert.False(t, VerifyShowcaseSignature(43, scExp, scSig))
+	// Domain separation: showcase signature must never validate as media/private signature.
+	assert.False(t, VerifyMediaSignature(42, "thumb", scExp, scSig))
+	assert.False(t, VerifyMediaSignature(42, "file", scExp, scSig))
+}
+
+func TestS3StoragePutGetDeleteAndTestConnection(t *testing.T) {
+	objects := map[string][]byte{}
+	var seenAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		switch r.Method {
+		case http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			objects[r.URL.Path] = body
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			data, ok := objects[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(data)
+		case http.MethodDelete:
+			delete(objects, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewS3Storage(S3Config{
+		Endpoint:        srv.URL,
+		Region:          "test-region",
+		Bucket:          "bucket-a",
+		Prefix:          "gallery",
+		AccessKeyID:     "test-key",
+		SecretAccessKey: "test-secret",
+	}, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, store.TestConnection(context.Background()))
+	assert.Empty(t, objects)
+
+	origKey, err := store.PutOriginal("png", []byte("png-bytes"))
+	require.NoError(t, err)
+	assert.Contains(t, objects, "/bucket-a/gallery/orig/"+origKey)
+
+	rc, size, _, err := store.OpenOriginal(context.Background(), origKey)
+	require.NoError(t, err)
+	got, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+	assert.Equal(t, int64(len("png-bytes")), size)
+	assert.Equal(t, []byte("png-bytes"), got)
+
+	require.NoError(t, store.DeleteOriginal(origKey))
+	_, _, _, err = store.OpenOriginal(context.Background(), origKey)
+	assert.Error(t, err)
+
+	for _, h := range seenAuth {
+		assert.Contains(t, h, "AWS4-HMAC-SHA256 Credential=test-key/")
+		assert.Contains(t, h, "/test-region/s3/aws4_request")
+	}
+
+	s3Cfg := Config{
+		StorageBackend:    "s3",
+		PrivateQuotaBytes: 1 << 30,
+		MaxTotalBytes:     100 << 30,
+	}
+	snap := BuildQuotaSnapshot(s3Cfg, model.GalleryQuotaUsage{TotalPublicUsed: 10 << 30}, DiskStats{})
+	assert.Equal(t, int64(0), snap.ReserveBytes)
+	assert.Equal(t, int64(90)<<30, snap.PublicRemainingBytes)
+}
+
+func TestMultiStorageMountsFallbackToggleAndSecretRedaction(t *testing.T) {
+	localDir := t.TempDir()
+	primaryObjects := map[string][]byte{}
+	secondaryObjects := map[string][]byte{}
+	makeSrv := func(objects map[string][]byte) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodPut:
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				objects[r.URL.Path] = body
+				w.WriteHeader(http.StatusOK)
+			case http.MethodGet:
+				data, ok := objects[r.URL.Path]
+				if !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_, _ = w.Write(data)
+			case http.MethodDelete:
+				delete(objects, r.URL.Path)
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+		}))
+	}
+	primarySrv := makeSrv(primaryObjects)
+	defer primarySrv.Close()
+	secondarySrv := makeSrv(secondaryObjects)
+	defer secondarySrv.Close()
+
+	// Seed a file directly into local disk and into secondary S3.
+	localStore, err := NewLocalDiskStorage(localDir)
+	require.NoError(t, err)
+	localKey, err := localStore.PutOriginal("png", []byte("from-local"))
+	require.NoError(t, err)
+
+	secondaryStore, err := NewS3Storage(S3Config{
+		Endpoint:        secondarySrv.URL,
+		Region:          "auto",
+		Bucket:          "sec",
+		Prefix:          "gallery",
+		AccessKeyID:     "sec-ak",
+		SecretAccessKey: "sec-sk",
+	}, nil)
+	require.NoError(t, err)
+	secKey, err := secondaryStore.PutOriginal("png", []byte("from-secondary"))
+	require.NoError(t, err)
+
+	mounts := []StorageMount{
+		{
+			ID:              "m-primary",
+			Name:            "Primary S3",
+			Backend:         "s3",
+			Enabled:         true,
+			IsActive:        true,
+			Endpoint:        primarySrv.URL,
+			Region:          "auto",
+			Bucket:          "pri",
+			Prefix:          "gallery",
+			AccessKeyID:     "pri-ak",
+			SecretAccessKey: "pri-sk",
+			MaxTotalBytes:   100 << 30,
+		},
+		{
+			ID:              "m-secondary",
+			Name:            "Secondary S3",
+			Backend:         "s3",
+			Enabled:         true,
+			IsActive:        false,
+			Endpoint:        secondarySrv.URL,
+			Region:          "auto",
+			Bucket:          "sec",
+			Prefix:          "gallery",
+			AccessKeyID:     "sec-ak",
+			SecretAccessKey: "sec-sk",
+		},
+		{
+			ID:      LocalMountID,
+			Name:    "Local Disk",
+			Backend: "local",
+			Enabled: true,
+		},
+	}
+
+	// DTOs must never expose secret keys.
+	dtos := ToStorageMountDTOs(mounts)
+	require.Len(t, dtos, 3)
+	assert.True(t, dtos[0].SecretConfigured)
+	assert.Equal(t, "m-primary", ActiveStorageMountID(mounts))
+
+	multi, err := NewMultiGalleryStorage(localDir, mounts)
+	require.NoError(t, err)
+
+	// Writes go strictly to active mount.
+	newKey, err := multi.PutOriginal("png", []byte("from-primary"))
+	require.NoError(t, err)
+	assert.Contains(t, primaryObjects, "/pri/gallery/orig/"+newKey)
+	assert.NotContains(t, secondaryObjects, "/sec/gallery/orig/"+newKey)
+
+	// Reads fall back across enabled mounts in order.
+	for _, tc := range []struct {
+		key  string
+		want string
+	}{
+		{newKey, "from-primary"},
+		{secKey, "from-secondary"},
+		{localKey, "from-local"},
+	} {
+		rc, _, _, err := multi.OpenOriginal(context.Background(), tc.key)
+		require.NoError(t, err)
+		got, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		assert.Equal(t, []byte(tc.want), got)
+	}
+
+	// Disabling secondary S3 and local disk stops fallback reads from them.
+	sigBefore := StorageMountsSignature(localDir, mounts)
+	mounts[1].Enabled = false
+	mounts[2].Enabled = false
+	assert.NotEqual(t, sigBefore, StorageMountsSignature(localDir, mounts))
+
+	restricted, err := NewMultiGalleryStorage(localDir, mounts)
+	require.NoError(t, err)
+	_, _, _, err = restricted.OpenOriginal(context.Background(), secKey)
+	assert.ErrorIs(t, err, ErrObjectNotFound)
+	_, _, _, err = restricted.OpenOriginal(context.Background(), localKey)
+	assert.ErrorIs(t, err, ErrObjectNotFound)
+
+	// Disabling the active mount clears active target and rejects new writes.
+	mounts[0].Enabled = false
+	normalized := NormalizeStorageMounts(mounts)
+	assert.Empty(t, ActiveStorageMountID(normalized))
+	noActive, err := NewMultiGalleryStorage(localDir, normalized)
+	require.NoError(t, err)
+	_, err = noActive.PutOriginal("png", []byte("blocked"))
+	assert.ErrorIs(t, err, ErrNoActiveStore)
 }

@@ -115,7 +115,18 @@ func toGallerySessionDTO(user *model.GalleryUser) *GallerySessionDTO {
 	}
 }
 
-func resolveGallerySession(c *gin.Context) (*model.GalleryUser, bool) {
+func normalizeGalleryReturnTo(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "/novelai":
+		return "/novelai"
+	case "/balance/llm":
+		return "/balance/llm"
+	default:
+		return "/novelai/gallery"
+	}
+}
+
+func ResolveGallerySession(c *gin.Context) (*model.GalleryUser, bool) {
 	rawToken, err := c.Cookie(gallerySessionCookieName)
 	if err != nil || strings.TrimSpace(rawToken) == "" {
 		return nil, false
@@ -131,7 +142,7 @@ func resolveGallerySession(c *gin.Context) (*model.GalleryUser, bool) {
 // intentionally ignoring New API user accounts and bearer tokens.
 func TryGalleryUserAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if user, ok := resolveGallerySession(c); ok {
+		if user, ok := ResolveGallerySession(c); ok {
 			c.Set(galleryUserIDContextKey, user.Id)
 			c.Set(galleryDiscordIDContextKey, user.DiscordId)
 			c.Set(galleryIsAdminContextKey, isGalleryDiscordAdmin(user.DiscordId))
@@ -144,7 +155,7 @@ func TryGalleryUserAuth() gin.HandlerFunc {
 // GalleryUserAuth requires an active Discord community gallery session cookie.
 func GalleryUserAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		user, ok := resolveGallerySession(c)
+		user, ok := ResolveGallerySession(c)
 		if !ok {
 			common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Please sign in with Discord first."))
 			c.Abort()
@@ -194,6 +205,7 @@ func GalleryDiscordStart(c *gin.Context) {
 		ip:        ip,
 		purpose:   galleryOAuthPurpose,
 		nonceHash: sha256Hex(nonce),
+		returnTo:  normalizeGalleryReturnTo(c.Query("return_to")),
 	})
 	if !ok {
 		publicKeyFail(c, pkErrBusy)
@@ -215,12 +227,13 @@ func GalleryDiscordStart(c *gin.Context) {
 
 func finishGalleryDiscordCallback(c *gin.Context, state publicKeyState, ip string) {
 	clearGalleryOAuthNonceCookie(c)
+	target := normalizeGalleryReturnTo(state.returnTo)
 
 	nonceCookie, err := c.Cookie(galleryOAuthNonceCookieName)
 	if err != nil || nonceCookie == "" || state.nonceHash == "" ||
 		subtle.ConstantTimeCompare([]byte(sha256Hex(nonceCookie)), []byte(state.nonceHash)) != 1 {
 		common.SysLog(fmt.Sprintf("gallery auth: rejected callback with invalid nonce (ip %s)", ip))
-		c.Redirect(http.StatusFound, "/novelai/gallery#auth_error="+pkErrStateInvalid)
+		c.Redirect(http.StatusFound, target+"#auth_error="+pkErrStateInvalid)
 		return
 	}
 
@@ -229,7 +242,7 @@ func finishGalleryDiscordCallback(c *gin.Context, state publicKeyState, ip strin
 	identity, errCode := verifyDiscordCommunityMember(ctx, c.Query("code"), poolRedirectURI(c))
 	if errCode != "" {
 		common.SysLog(fmt.Sprintf("gallery auth: discord verification failed (%s, ip %s)", errCode, ip))
-		c.Redirect(http.StatusFound, "/novelai/gallery#auth_error="+errCode)
+		c.Redirect(http.StatusFound, target+"#auth_error="+errCode)
 		return
 	}
 
@@ -246,7 +259,7 @@ func finishGalleryDiscordCallback(c *gin.Context, state publicKeyState, ip strin
 			common.SysError("gallery auth: failed to upsert discord user: " + err.Error())
 		}
 		common.SysLog(fmt.Sprintf("gallery auth: sign-in denied for discord %s (%s, ip %s)", identity.ID, code, ip))
-		c.Redirect(http.StatusFound, "/novelai/gallery#auth_error="+code)
+		c.Redirect(http.StatusFound, target+"#auth_error="+code)
 		return
 	}
 
@@ -256,18 +269,18 @@ func finishGalleryDiscordCallback(c *gin.Context, state publicKeyState, ip strin
 	}
 	sessionToken, ok := randomHexToken(32)
 	if !ok {
-		c.Redirect(http.StatusFound, "/novelai/gallery#auth_error="+pkErrInternal)
+		c.Redirect(http.StatusFound, target+"#auth_error="+pkErrInternal)
 		return
 	}
 	if _, err := model.CreateGallerySession(model.DB, user.Id, sha256Hex(sessionToken), gallerySessionTTLSec); err != nil {
 		common.SysError("gallery auth: failed to create session: " + err.Error())
-		c.Redirect(http.StatusFound, "/novelai/gallery#auth_error="+pkErrInternal)
+		c.Redirect(http.StatusFound, target+"#auth_error="+pkErrInternal)
 		return
 	}
 
 	setGalleryCookie(c, gallerySessionCookieName, sessionToken, "/api", int(gallerySessionTTLSec))
 	common.SysLog(fmt.Sprintf("gallery auth: discord %s signed in (gallery_user %d, ip %s)", identity.ID, user.Id, ip))
-	c.Redirect(http.StatusFound, "/novelai/gallery")
+	c.Redirect(http.StatusFound, target)
 }
 
 func GalleryLogout(c *gin.Context) {

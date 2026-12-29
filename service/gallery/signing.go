@@ -38,6 +38,34 @@ func SignMediaURL(artworkID int, variant string, isPrivate bool) string {
 	return fmt.Sprintf("%s?exp=%d&sig=%s", base, exp, sig)
 }
 
+func computeShowcaseMAC(artworkID int, expUnix int64) []byte {
+	mac := hmac.New(sha256.New, signingKey())
+	_, _ = fmt.Fprintf(mac, "showcase-thumb:%d:%d", artworkID, expUnix)
+	return mac.Sum(nil)
+}
+
+func SignShowcaseThumbURL(artworkID int) string {
+	exp := time.Now().Unix() + DefaultSignedURLTTLSec
+	sig := hex.EncodeToString(computeShowcaseMAC(artworkID, exp))
+	return fmt.Sprintf("/api/gallery-media/%d/thumb?exp=%d&sig=%s&mode=showcase", artworkID, exp, sig)
+}
+
+func VerifyShowcaseSignature(artworkID int, expRaw, sigRaw string) bool {
+	if artworkID <= 0 || expRaw == "" || sigRaw == "" {
+		return false
+	}
+	exp, err := strconv.ParseInt(expRaw, 10, 64)
+	if err != nil || exp < time.Now().Unix() {
+		return false
+	}
+	got, err := hex.DecodeString(sigRaw)
+	if err != nil || len(got) != sha256.Size {
+		return false
+	}
+	expected := computeShowcaseMAC(artworkID, exp)
+	return hmac.Equal(got, expected)
+}
+
 func VerifyMediaSignature(artworkID int, variant, expRaw, sigRaw string) bool {
 	if artworkID <= 0 || expRaw == "" || sigRaw == "" {
 		return false

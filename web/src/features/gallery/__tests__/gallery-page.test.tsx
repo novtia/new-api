@@ -39,7 +39,15 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('@/components/layout', () => ({
-  MoyanPublicLayout: (props: { children: ReactNode }) => <div>{props.children}</div>,
+  MoyanPublicLayout: (props: {
+    children: ReactNode
+    leftContent?: ReactNode
+  }) => (
+    <div>
+      <header data-testid='mock-moyan-header'>{props.leftContent}</header>
+      {props.children}
+    </div>
+  ),
   PublicLayout: (props: { children: ReactNode }) => <div>{props.children}</div>,
 }))
 
@@ -263,6 +271,17 @@ describe('GalleryPage', () => {
       expect(screen.getByText('40 GB')).toBeInTheDocument()
       expect(document.documentElement).toHaveClass('light')
 
+      // Sidebar toggle sits inside the shared top navigation header.
+      const header = screen.getByTestId('mock-moyan-header')
+      const sidebarToggle = within(header).getByRole('button', {
+        name: 'Toggle gallery sidebar',
+      })
+      expect(sidebarToggle).toHaveAttribute('aria-pressed', 'true')
+      await user.click(sidebarToggle)
+      expect(sidebarToggle).toHaveAttribute('aria-pressed', 'false')
+      await user.click(sidebarToggle)
+      expect(sidebarToggle).toHaveAttribute('aria-pressed', 'true')
+
       // R18 card starts blurred and reveals on first click, then opens lightbox on second click.
       const card = screen.getByLabelText('Moonlit Conservatory (R18)')
       expect(screen.getByText('Click to reveal')).toBeInTheDocument()
@@ -352,8 +371,10 @@ describe('GalleryPage', () => {
     }
   })
 
-  it('ignores New API user state and opens Discord sign-in dialog when uploading unauthenticated', async () => {
+  it('renders the mandatory Discord login wall with random showcase tiles when unauthenticated', async () => {
+    const requestedUrls: string[] = []
     vi.spyOn(api, 'get').mockImplementation((url: string) => {
+      requestedUrls.push(url)
       if (url === '/api/gallery/auth/me') {
         return Promise.resolve({
           data: {
@@ -367,25 +388,28 @@ describe('GalleryPage', () => {
           },
         })
       }
-      if (url === '/api/gallery/quota') {
-        return Promise.resolve({ data: { success: true, data: mockQuota } })
-      }
-      if (url === '/api/gallery/collections') {
+      if (url === '/api/gallery/showcase') {
         return Promise.resolve({
           data: {
             success: true,
-            data: { items: [], counts: { all: 0, fav: 0, recent: 0 } },
+            data: {
+              items: [
+                {
+                  id: 1,
+                  thumb_url: '/api/gallery-media/1/thumb?exp=9999999999&sig=abc&mode=showcase',
+                  width: 832,
+                  height: 1216,
+                },
+              ],
+            },
           },
         })
       }
-      if (url === '/api/gallery/artists') {
-        return Promise.resolve({ data: { success: true, data: [] } })
-      }
-      if (url.startsWith('/api/gallery/artworks')) {
+      if (url === '/api/gallery/auth/discord/start') {
         return Promise.resolve({
           data: {
             success: true,
-            data: { items: [], total: 0, page: 1, page_size: 60 },
+            data: { url: 'https://discord.com/oauth2/authorize?state=test' },
           },
         })
       }
@@ -395,7 +419,6 @@ describe('GalleryPage', () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    const user = userEvent.setup()
     render(
       <QueryClientProvider client={client}>
         <ThemeProvider>
@@ -404,15 +427,15 @@ describe('GalleryPage', () => {
       </QueryClientProvider>
     )
 
-    const discordBtn = await screen.findByRole('button', {
-      name: 'Sign in with Discord',
-    })
-    expect(discordBtn).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Upload' }))
     expect(
-      await screen.findByText('Continue with Discord')
+      await screen.findByRole('button', { name: 'Sign in with Discord' })
     ).toBeInTheDocument()
+    expect(screen.getByText('moyan.ink')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(requestedUrls).toContain('/api/gallery/showcase')
+    )
+    expect(requestedUrls).not.toContain('/api/gallery/artworks')
   })
 
   it('loads the next page when scrolled past two-thirds for both All and collection views', async () => {
@@ -463,7 +486,14 @@ describe('GalleryPage', () => {
           data: {
             success: true,
             data: {
-              user: null,
+              user: {
+                id: 7,
+                discord_id: '123456789012345678',
+                username: 'moyan_dc',
+                display_name: 'moyan',
+                avatar_url: '',
+                is_admin: false,
+              },
               discord_available: true,
               turnstile_enabled: false,
               turnstile_site_key: '',
@@ -578,6 +608,37 @@ describe('GalleryPage', () => {
         await screen.findByText('All 61 artworks loaded')
       ).toBeInTheDocument()
 
+      // When scrolled down on desktop, the back-to-top button renders below the side scrollbar and scrolls smoothly to top.
+      const prevScrollHeight = Object.getOwnPropertyDescriptor(
+        document.documentElement,
+        'scrollHeight'
+      )
+      const prevScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY')
+      Object.defineProperty(document.documentElement, 'scrollHeight', {
+        configurable: true,
+        value: 3000,
+      })
+      Object.defineProperty(window, 'scrollY', {
+        configurable: true,
+        value: 900,
+      })
+      fireEvent.scroll(window)
+      const backToTopBtn = await screen.findByRole('button', {
+        name: 'Back to top',
+      })
+      await user.click(backToTopBtn)
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+      if (prevScrollHeight) {
+        Object.defineProperty(
+          document.documentElement,
+          'scrollHeight',
+          prevScrollHeight
+        )
+      }
+      if (prevScrollY) {
+        Object.defineProperty(window, 'scrollY', prevScrollY)
+      }
+
       // Switch to a collection view — resets scroll and applies the same infinite scroll.
       await user.click(screen.getByRole('button', { name: /Starlight/ }))
       expect(scrollToSpy).toHaveBeenCalledWith({ top: 0 })
@@ -587,6 +648,196 @@ describe('GalleryPage', () => {
     } finally {
       rectSpy.mockRestore()
       scrollToSpy.mockRestore()
+    }
+  })
+
+  it('queues uploads in the background so users can switch galleries before the first finishes', async () => {
+    const createObjectURLSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:mock-preview')
+    const revokeObjectURLSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => {})
+    const OriginalImage = window.Image
+    class MockImage extends EventTarget {
+      naturalWidth = 100
+      naturalHeight = 100
+      set src(_value: string) {
+        queueMicrotask(() => this.dispatchEvent(new Event('load')))
+      }
+    }
+    window.Image = MockImage as unknown as typeof window.Image
+
+    const collections = [
+      {
+        id: 10,
+        owner_id: 7,
+        name: 'Alpha',
+        description: '',
+        visibility: 'public' as const,
+        sort_order: 0,
+        created_at: 100,
+        updated_at: 100,
+        count: 0,
+        cover_url: '',
+        cover_is_r18: false,
+        author_name: 'moyan',
+        editable: true,
+      },
+      {
+        id: 20,
+        owner_id: 7,
+        name: 'Beta',
+        description: '',
+        visibility: 'public' as const,
+        sort_order: 1,
+        created_at: 100,
+        updated_at: 100,
+        count: 0,
+        cover_url: '',
+        cover_is_r18: false,
+        author_name: 'moyan',
+        editable: true,
+      },
+    ]
+
+    vi.spyOn(api, 'get').mockImplementation((url: string) => {
+      if (url === '/api/gallery/auth/me') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              user: {
+                id: 7,
+                discord_id: '123456789012345678',
+                username: 'moyan_dc',
+                display_name: 'moyan',
+                avatar_url: '',
+                is_admin: false,
+              },
+              discord_available: true,
+              turnstile_enabled: false,
+              turnstile_site_key: '',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/quota') {
+        return Promise.resolve({ data: { success: true, data: mockQuota } })
+      }
+      if (url === '/api/gallery/collections') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: collections, counts: { all: 0, fav: 0, recent: 0 } },
+          },
+        })
+      }
+      if (url === '/api/gallery/artists') {
+        return Promise.resolve({ data: { success: true, data: [] } })
+      }
+      if (url.startsWith('/api/gallery/artworks')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, page_size: 60 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`unexpected GET ${url}`))
+    })
+
+    const postedGalleryIds: Array<string | null> = []
+    const resolvers: Array<() => void> = []
+    vi.spyOn(api, 'post').mockImplementation((url: string, body: unknown) => {
+      if (url === '/api/gallery/artworks/upload') {
+        const form = body as FormData
+        postedGalleryIds.push((form.get('gallery_id') as string | null) ?? null)
+        return new Promise((resolve) => {
+          resolvers.push(() => {
+            resolve({
+              data: {
+                success: true,
+                data: {
+                  results: [{ filename: 'img.png', status: 'created' }],
+                },
+              },
+            })
+          })
+        })
+      }
+      return Promise.reject(new Error(`unexpected POST ${url}`))
+    })
+
+    try {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      const user = userEvent.setup()
+      const { container } = render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <GalleryPage />
+          </ThemeProvider>
+        </QueryClientProvider>
+      )
+
+      // Switch to Alpha and queue first image upload.
+      await user.click(await screen.findByRole('button', { name: /Alpha/ }))
+      await user.click(screen.getByRole('button', { name: 'Upload' }))
+      const fileInput1 = container.ownerDocument.querySelector(
+        'input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]'
+      ) as HTMLInputElement
+      const file1 = new File([new Uint8Array([137, 80, 78, 71])], 'a.png', {
+        type: 'image/png',
+      })
+      fireEvent.change(fileInput1, { target: { files: [file1] } })
+      await user.click(
+        await screen.findByRole('button', { name: 'Add to queue (1)' })
+      )
+
+      // Dialog closes immediately and background queue shows Alpha uploading.
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      )
+      const queuePanel = await screen.findByRole('complementary', {
+        name: 'Background upload queue',
+      })
+      expect(within(queuePanel).getByText('Alpha')).toBeInTheDocument()
+      await waitFor(() => expect(postedGalleryIds).toEqual(['10']))
+
+      // Switch to Beta immediately while Alpha is still in flight and queue second upload.
+      await user.click(screen.getByRole('button', { name: /Beta/ }))
+      await user.click(screen.getByRole('button', { name: 'Upload' }))
+      const fileInput2 = container.ownerDocument.querySelector(
+        'input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]'
+      ) as HTMLInputElement
+      const file2 = new File([new Uint8Array([137, 80, 78, 71])], 'b.png', {
+        type: 'image/png',
+      })
+      fireEvent.change(fileInput2, { target: { files: [file2] } })
+      await user.click(
+        await screen.findByRole('button', { name: 'Add to queue (1)' })
+      )
+
+      // Beta is queued behind Alpha (not sent concurrently).
+      expect(within(queuePanel).getByText('Beta')).toBeInTheDocument()
+      expect(within(queuePanel).getByText('Queued')).toBeInTheDocument()
+      expect(postedGalleryIds).toEqual(['10'])
+
+      // Completing Alpha automatically starts Beta.
+      resolvers[0]?.()
+      await waitFor(() => expect(postedGalleryIds).toEqual(['10', '20']))
+      resolvers[1]?.()
+      await waitFor(() =>
+        expect(
+          within(queuePanel).getByText('2 upload jobs finished')
+        ).toBeInTheDocument()
+      )
+    } finally {
+      window.Image = OriginalImage
+      createObjectURLSpy.mockRestore()
+      revokeObjectURLSpy.mockRestore()
     }
   })
 })

@@ -17,6 +17,9 @@ type QuotaSnapshot struct {
 }
 
 func ComputeEffectiveReserve(cfg Config, diskTotal uint64) int64 {
+	if diskTotal == 0 {
+		return 0
+	}
 	reserve := cfg.SafetyReserveBytes
 	fivePct := int64(diskTotal / 20)
 	if fivePct > reserve {

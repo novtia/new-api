@@ -62,13 +62,34 @@ export async function fetchGalleryAuthMe(): Promise<GalleryAuthMeResponse> {
   return payload.data as GalleryAuthMeResponse
 }
 
+export interface GalleryShowcaseItem {
+  id: number
+  thumb_url: string
+  width: number
+  height: number
+}
+
+export async function fetchGalleryShowcase(
+  limit = 60
+): Promise<GalleryShowcaseItem[]> {
+  const res = await api.get('/api/gallery/showcase', {
+    ...galleryReqConfig,
+    params: { limit },
+  })
+  const payload = requireServerSuccess(res.data)
+  return (payload.data?.items as GalleryShowcaseItem[]) ?? []
+}
+
 export async function startGalleryDiscordLogin(
-  turnstileToken?: string
+  turnstileToken?: string,
+  returnTo?: string
 ): Promise<string> {
-  const params = turnstileToken ? { turnstile: turnstileToken } : undefined
+  const params: Record<string, string> = {}
+  if (turnstileToken) params.turnstile = turnstileToken
+  if (returnTo) params.return_to = returnTo
   const res = await api.get('/api/gallery/auth/discord/start', {
     ...galleryReqConfig,
-    params,
+    params: Object.keys(params).length > 0 ? params : undefined,
   })
   const payload = requireServerSuccess(res.data)
   const url = String(payload.data?.url ?? '')
