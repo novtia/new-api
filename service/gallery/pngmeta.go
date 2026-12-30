@@ -440,6 +440,25 @@ func parseExifMetadata(data []byte) map[string]string {
 		return nil
 	}
 	if strings.HasPrefix(uc, "{") {
+		var fields map[string]json.RawMessage
+		if err := common.Unmarshal([]byte(uc), &fields); err == nil {
+			unwrapped := make(map[string]string, len(fields))
+			hasWrapperKey := false
+			for k, rawVal := range fields {
+				if k == "Comment" || k == "Description" || k == "parameters" || k == "Source" || k == "Software" {
+					hasWrapperKey = true
+				}
+				var s string
+				if err := common.Unmarshal(rawVal, &s); err == nil {
+					unwrapped[k] = truncateText(s, maxMetaTextLen)
+				} else if len(rawVal) > 0 && rawVal[0] == '{' {
+					unwrapped[k] = truncateText(string(rawVal), maxMetaTextLen)
+				}
+			}
+			if hasWrapperKey && (unwrapped["Comment"] != "" || unwrapped["Description"] != "" || unwrapped["parameters"] != "") {
+				return unwrapped
+			}
+		}
 		return map[string]string{"Comment": uc}
 	}
 	if strings.Contains(uc, "Steps:") {
@@ -500,35 +519,21 @@ func ParseImageMetadata(data []byte, filename string) ParsedMetadata {
 	if rawComment := strings.TrimPrefix(texts["Comment"], "\uFEFF"); rawComment != "" {
 		var c novelAIComment
 		if err := common.Unmarshal([]byte(rawComment), &c); err == nil {
-			meta.HasMetadata = true
-			meta.Prompt = c.Prompt
-			if meta.Prompt == "" {
-				meta.Prompt = texts["Description"]
+			prompt := c.Prompt
+			if prompt == "" {
+				prompt = texts["Description"]
 			}
-			if meta.Prompt == "" && c.V4Prompt != nil {
-				meta.Prompt = c.V4Prompt.Caption.BaseCaption
+			if prompt == "" && c.V4Prompt != nil {
+				prompt = c.V4Prompt.Caption.BaseCaption
 			}
-			meta.Undesired = c.UC
-			if meta.Undesired == "" && c.V4NegativePrompt != nil {
-				meta.Undesired = c.V4NegativePrompt.Caption.BaseCaption
+			undesired := c.UC
+			if undesired == "" && c.V4NegativePrompt != nil {
+				undesired = c.V4NegativePrompt.Caption.BaseCaption
 			}
-			meta.Steps = c.Steps
-			meta.Scale = c.Scale
-			meta.CfgRescale = c.CfgRescale
-			meta.Sampler = truncateText(c.Sampler, 64)
-			meta.NoiseSchedule = truncateText(c.NoiseSchedule, 64)
-			meta.Seed = stringifySeed(c.Seed)
-			modelSource := texts["Source"]
-			if modelSource == "" {
-				modelSource = c.Source
-			}
-			if modelSource == "" {
-				modelSource = c.Model
-			}
-			if modelSource == "" {
-				modelSource = c.ModelName
-			}
-			meta.Model = inferNovelAIModel(modelSource)
+			sampler := truncateText(c.Sampler, 64)
+			noiseSchedule := truncateText(c.NoiseSchedule, 64)
+			seed := stringifySeed(c.Seed)
+			var chars []model.GalleryCharacter
 			if c.V4Prompt != nil {
 				for i, ch := range c.V4Prompt.Caption.CharCaptions {
 					if i >= 12 || strings.TrimSpace(ch.CharCaption) == "" {
@@ -538,18 +543,46 @@ func ParseImageMetadata(data []byte, filename string) ParsedMetadata {
 					if len(ch.Centers) > 0 {
 						pos = fmt.Sprintf("%.2f, %.2f", ch.Centers[0].X, ch.Centers[0].Y)
 					}
-					meta.Characters = append(meta.Characters, model.GalleryCharacter{
+					chars = append(chars, model.GalleryCharacter{
 						Name:   fmt.Sprintf("Character %d", i+1),
 						Pos:    pos,
 						Prompt: truncateText(ch.CharCaption, 2048),
 					})
 				}
 			}
-			meta.Prompt = truncateText(meta.Prompt, maxMetaTextLen)
-			meta.Undesired = truncateText(meta.Undesired, maxMetaTextLen)
-			meta.Artists = extractArtists(meta.Prompt)
-			meta.AutoR18Hint = DetectR18Hint(meta.Prompt, filename)
-			return meta
+			hasFields := strings.TrimSpace(prompt) != "" ||
+				strings.TrimSpace(undesired) != "" ||
+				c.Steps != nil ||
+				c.Scale != nil ||
+				sampler != "" ||
+				seed != "" ||
+				len(chars) > 0
+			if hasFields {
+				meta.HasMetadata = true
+				meta.Prompt = truncateText(prompt, maxMetaTextLen)
+				meta.Undesired = truncateText(undesired, maxMetaTextLen)
+				meta.Steps = c.Steps
+				meta.Scale = c.Scale
+				meta.CfgRescale = c.CfgRescale
+				meta.Sampler = sampler
+				meta.NoiseSchedule = noiseSchedule
+				meta.Seed = seed
+				meta.Characters = chars
+				modelSource := texts["Source"]
+				if modelSource == "" {
+					modelSource = c.Source
+				}
+				if modelSource == "" {
+					modelSource = c.Model
+				}
+				if modelSource == "" {
+					modelSource = c.ModelName
+				}
+				meta.Model = inferNovelAIModel(modelSource)
+				meta.Artists = extractArtists(meta.Prompt)
+				meta.AutoR18Hint = DetectR18Hint(meta.Prompt, filename)
+				return meta
+			}
 		}
 	}
 

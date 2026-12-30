@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -68,7 +69,7 @@ func serveGalleryMedia(variant string) gin.HandlerFunc {
 				c.Header("Cache-Control", "private, max-age=300")
 				c.Header("Referrer-Policy", "no-referrer")
 			} else {
-				c.Header("Cache-Control", "private, max-age=86400")
+				c.Header("Cache-Control", "private, max-age=2592000")
 			}
 		}
 		c.Header("X-Content-Type-Options", "nosniff")
@@ -80,6 +81,22 @@ func serveGalleryMedia(variant string) gin.HandlerFunc {
 		}
 
 		if variant == "thumb" && art.ThumbKey != "" {
+			maxEdge := 0
+			if c.Query("s") == "grid" {
+				maxEdge = gallery.GridThumbMaxEdge
+			}
+			cached, cachedMod, err := gallery.OpenCachedThumb(c.Request.Context(), store, art.ThumbKey, maxEdge)
+			if err == nil {
+				defer cached.Close()
+				c.Header("Content-Type", "image/jpeg")
+				c.Header("Content-Disposition", "inline")
+				http.ServeContent(c.Writer, c.Request, art.ThumbKey, cachedMod, cached)
+				return
+			}
+			if !errors.Is(err, gallery.ErrThumbCacheUnavailable) {
+				c.Status(http.StatusNotFound)
+				return
+			}
 			rc, size, modTime, err := store.OpenThumb(c.Request.Context(), art.ThumbKey)
 			if err != nil {
 				c.Status(http.StatusNotFound)

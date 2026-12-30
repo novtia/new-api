@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -231,6 +234,57 @@ func TestParseAndStripNovelAIPNGMetadata(t *testing.T) {
 	assert.Equal(t, "900398677", webpMeta.Seed)
 	assert.Equal(t, []string{"nixeu"}, webpMeta.Artists)
 	assert.True(t, webpMeta.AutoR18Hint)
+
+	// WebP EXIF UserComment (ASCII) wrapping NovelAI outer JSON object with stringified Comment.
+	wrappedJSON := `{"Comment":"{\"prompt\":\"1girl, nsfw, artist:teshima_nari\",\"uc\":\"lowres\",\"steps\":28,\"scale\":5.5,\"sampler\":\"k_euler_ancestral\",\"seed\":1563181609}","Description":"fallback","Source":"NovelAI Diffusion V5 0ADF9AB7","Software":"NovelAI"}`
+	wrappedUC := append([]byte("ASCII\x00\x00\x00"), []byte(wrappedJSON)...)
+	var wtiff bytes.Buffer
+	wtiff.WriteString("MM")
+	binary.BigEndian.PutUint16(u16b[:], 42)
+	wtiff.Write(u16b[:])
+	binary.BigEndian.PutUint32(u32b[:], 8)
+	wtiff.Write(u32b[:])
+	binary.BigEndian.PutUint16(u16b[:], 1)
+	wtiff.Write(u16b[:])
+	binary.BigEndian.PutUint16(u16b[:], 0x9286)
+	wtiff.Write(u16b[:])
+	binary.BigEndian.PutUint16(u16b[:], 7)
+	wtiff.Write(u16b[:])
+	binary.BigEndian.PutUint32(u32b[:], uint32(len(wrappedUC)))
+	wtiff.Write(u32b[:])
+	binary.BigEndian.PutUint32(u32b[:], 26)
+	wtiff.Write(u32b[:])
+	binary.BigEndian.PutUint32(u32b[:], 0)
+	wtiff.Write(u32b[:])
+	wtiff.Write(wrappedUC)
+	var wrappedWebp bytes.Buffer
+	wrappedWebp.WriteString("RIFF")
+	binary.LittleEndian.PutUint32(u32b[:], uint32(4+8+wtiff.Len()+(wtiff.Len()&1)))
+	wrappedWebp.Write(u32b[:])
+	wrappedWebp.WriteString("WEBPEXIF")
+	binary.LittleEndian.PutUint32(u32b[:], uint32(wtiff.Len()))
+	wrappedWebp.Write(u32b[:])
+	wrappedWebp.Write(wtiff.Bytes())
+	if wtiff.Len()&1 == 1 {
+		wrappedWebp.WriteByte(0)
+	}
+	wrappedMeta := ParseImageMetadata(wrappedWebp.Bytes(), "wrapped.webp")
+	assert.True(t, wrappedMeta.HasMetadata)
+	assert.Equal(t, "nai-diffusion-5-full", wrappedMeta.Model)
+	assert.Equal(t, "1girl, nsfw, artist:teshima_nari", wrappedMeta.Prompt)
+	assert.Equal(t, "lowres", wrappedMeta.Undesired)
+	require.NotNil(t, wrappedMeta.Steps)
+	assert.Equal(t, 28, *wrappedMeta.Steps)
+	require.NotNil(t, wrappedMeta.Scale)
+	assert.Equal(t, 5.5, *wrappedMeta.Scale)
+	assert.Equal(t, "k_euler_ancestral", wrappedMeta.Sampler)
+	assert.Equal(t, "1563181609", wrappedMeta.Seed)
+	assert.Equal(t, []string{"teshima_nari"}, wrappedMeta.Artists)
+	assert.True(t, wrappedMeta.AutoR18Hint)
+
+	// Empty JSON comment must not claim HasMetadata=true.
+	emptyJSONPNG := makeSamplePNGWithText(t, 16, 16, [][2]string{{"Comment", "{}"}})
+	assert.False(t, ParseImageMetadata(emptyJSONPNG, "empty.png").HasMetadata)
 }
 
 func TestValidateImageAndRejectUnsafeFiles(t *testing.T) {
@@ -359,6 +413,54 @@ func TestSignedMediaURLVerification(t *testing.T) {
 	// Domain separation: showcase signature must never validate as media/private signature.
 	assert.False(t, VerifyMediaSignature(42, "thumb", scExp, scSig))
 	assert.False(t, VerifyMediaSignature(42, "file", scExp, scSig))
+}
+
+func TestCachedThumbServesLocalCopyAndGridSize(t *testing.T) {
+	disk, err := NewLocalDiskStorage(t.TempDir())
+	require.NoError(t, err)
+	store := &MultiGalleryStorage{active: disk, readers: []GalleryStorage{disk}}
+
+	img := image.NewRGBA(image.Rect(0, 0, 480, 720))
+	for y := range 720 {
+		for x := range 480 {
+			img.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 90, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}))
+	original := buf.Bytes()
+	key, err := disk.PutThumb(original)
+	require.NoError(t, err)
+
+	full, _, err := OpenCachedThumb(context.Background(), store, key, 0)
+	require.NoError(t, err)
+	got, err := io.ReadAll(full)
+	require.NoError(t, err)
+	require.NoError(t, full.Close())
+	assert.Equal(t, original, got)
+
+	grid, _, err := OpenCachedThumb(context.Background(), store, key, GridThumbMaxEdge)
+	require.NoError(t, err)
+	gridBytes, err := io.ReadAll(grid)
+	require.NoError(t, err)
+	require.NoError(t, grid.Close())
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(gridBytes))
+	require.NoError(t, err)
+	assert.Equal(t, 240, cfg.Width)
+	assert.Equal(t, 360, cfg.Height)
+
+	// The source thumbnail disappearing from the store must not affect cached reads.
+	require.NoError(t, disk.DeleteThumb(key))
+	again, _, err := OpenCachedThumb(context.Background(), store, key, GridThumbMaxEdge)
+	require.NoError(t, err)
+	require.NoError(t, again.Close())
+
+	// Deleting through the storage facade purges every cached size.
+	require.NoError(t, store.DeleteThumb(key))
+	_, _, err = OpenCachedThumb(context.Background(), store, key, 0)
+	assert.Error(t, err)
+	_, _, err = OpenCachedThumb(context.Background(), store, key, GridThumbMaxEdge)
+	assert.Error(t, err)
 }
 
 func TestS3StoragePutGetDeleteAndTestConnection(t *testing.T) {
@@ -578,4 +680,160 @@ func TestMultiStorageMountsFallbackToggleAndSecretRedaction(t *testing.T) {
 	require.NoError(t, err)
 	_, err = noActive.PutOriginal("png", []byte("blocked"))
 	assert.ErrorIs(t, err, ErrNoActiveStore)
+}
+
+func TestDiscordSyncHelpersAndForumPagination(t *testing.T) {
+	assert.True(t, isAllowedDiscordMediaURL("https://cdn.discordapp.com/attachments/1/2/a.png"))
+	assert.True(t, isAllowedDiscordMediaURL("https://media.discordapp.net/attachments/1/2/a.webp"))
+	assert.False(t, isAllowedDiscordMediaURL("http://cdn.discordapp.com/attachments/1/2/a.png"))
+	assert.False(t, isAllowedDiscordMediaURL("https://evil.example/a.png"))
+	assert.True(t, IsValidDiscordSnowflake("1587426707508437036"))
+	assert.False(t, IsValidDiscordSnowflake("abc"))
+
+	var checkedPaths []string
+	var uploaded []string
+	pngWithMeta := makeSamplePNGWithText(t, 16, 16, [][2]string{
+		{"Source", "NovelAI Diffusion V5"},
+		{"Comment", `{"prompt":"1girl, masterpiece","steps":28}`},
+	})
+	pngZipMeta := makeSamplePNGWithText(t, 20, 12, [][2]string{
+		{"Source", "NovelAI Diffusion V5"},
+		{"Comment", `{"prompt":"1boy, archived","steps":28}`},
+	})
+	pngNoMeta := makeSamplePNGWithText(t, 16, 16, nil)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"pack/art_in_zip.png", pngZipMeta},
+		{"pack/dup_in_zip.png", pngZipMeta},
+		{"pack/shot_in_zip.png", pngNoMeta},
+	} {
+		w, err := zw.Create(entry.name)
+		require.NoError(t, err)
+		_, err = w.Write(entry.data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	zipBytes := zipBuf.Bytes()
+	zipEntrySum := sha256.Sum256(pngZipMeta)
+	zipEntrySha := hex.EncodeToString(zipEntrySum[:])
+
+	discordSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bot dc-secret", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/guilds/111111111111111111/threads/active":
+			_, _ = io.WriteString(w, `{"threads":[{"id":"333333333333333333","parent_id":"222222222222222222","name":"Thread Alpha","type":11,"last_message_id":"500000000000000004"}]}`)
+		case "/channels/222222222222222222":
+			_, _ = io.WriteString(w, `{"id":"222222222222222222","guild_id":"111111111111111111","name":"forum-showcase","type":15,"nsfw":true}`)
+		case "/channels/222222222222222222/threads/archived/public":
+			_, _ = io.WriteString(w, `{"threads":[],"has_more":false}`)
+		case "/channels/333333333333333333/messages":
+			_, _ = io.WriteString(w, fmt.Sprintf(`[
+				{"id":"500000000000000004","timestamp":"2026-12-30T09:02:00Z","author":{"id":"444444444444444444","username":"alice","global_name":"Alice"},"attachments":[{"id":"600000000000000004","filename":"pack.zip","content_type":"application/zip","url":"https://cdn.discordapp.com/attachments/3/5/pack.zip","size":%d}]},
+				{"id":"500000000000000003","timestamp":"2026-12-30T09:01:00Z","author":{"id":"444444444444444444","username":"alice","global_name":"Alice"},"attachments":[{"id":"600000000000000003","filename":"Screenshot_1.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/3/5/shot.png","size":%d}]},
+				{"id":"500000000000000002","timestamp":"2026-12-30T09:00:00Z","author":{"id":"444444444444444444","username":"alice","global_name":"Alice"},"attachments":[{"id":"600000000000000002","filename":"art.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/3/5/art.png","size":%d}]},
+				{"id":"500000000000000001","timestamp":"2026-12-30T08:00:00Z","author":{"id":"444444444444444444","username":"alice","bot":true},"attachments":[{"id":"600000000000000001","filename":"skip.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/3/5/skip.png","size":%d}]}
+			]`, len(zipBytes), len(pngNoMeta), len(pngWithMeta), len(pngWithMeta)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer discordSrv.Close()
+
+	stateStore := &memDiscordStateStore{states: make(map[string]DiscordStreamState)}
+	sink := &memDiscordIngestSink{
+		onCheck: func(paths []string) {
+			checkedPaths = append(checkedPaths, paths...)
+		},
+		onIngest: func(meta DiscordIngestMeta, _ []byte) string {
+			uploaded = append(uploaded, fmt.Sprintf("%s|%s|%t", meta.SourcePath, meta.GalleryName, meta.IsR18))
+			return "created"
+		},
+	}
+
+	syncer, err := NewDiscordSyncer(DiscordSyncConfig{
+		Enabled: true,
+		GuildID: "111111111111111111",
+		Channels: []DiscordSyncChannelConfig{
+			{ChannelID: "222222222222222222", ThreadAsCollection: true},
+		},
+	}, "dc-secret", Config{
+		MaxFileBytes:      DefaultMaxFileBytes,
+		MaxArchiveBytes:   DefaultMaxArchiveBytes,
+		MaxArchiveEntries: DefaultMaxArchiveEntries,
+		MaxExtractedBytes: DefaultMaxExtractedBytes,
+	}, stateStore, sink, nil)
+	require.NoError(t, err)
+	syncer.discordAPIBase = discordSrv.URL
+	syncer.mediaClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			body := pngWithMeta
+			switch req.URL.Path {
+			case "/attachments/3/5/shot.png":
+				body = pngNoMeta
+			case "/attachments/3/5/pack.zip":
+				body = zipBytes
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+
+	stats, err := syncer.SyncOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 2, stats.Created)
+	assert.Equal(t, 1, stats.Dup)
+	assert.Equal(t, 2, stats.Skipped)
+	assert.Contains(t, checkedPaths, "discord:111111111111111111/333333333333333333/500000000000000004/600000000000000004/"+zipEntrySha)
+	assert.Equal(t, []string{
+		"discord:111111111111111111/333333333333333333/500000000000000004/600000000000000004/" + zipEntrySha + "|Thread Alpha|true",
+		"discord:111111111111111111/333333333333333333/500000000000000002/600000000000000002|Thread Alpha|true",
+	}, uploaded)
+
+	st := stateStore.states["333333333333333333"]
+	assert.True(t, st.BackfillDone)
+	assert.Equal(t, "500000000000000004", st.LastMessageID)
+}
+
+type memDiscordStateStore struct {
+	states map[string]DiscordStreamState
+}
+
+func (m *memDiscordStateStore) Load(_ context.Context, streamID string) (DiscordStreamState, error) {
+	return m.states[streamID], nil
+}
+
+func (m *memDiscordStateStore) Save(_ context.Context, streamID string, state DiscordStreamState) error {
+	m.states[streamID] = state
+	return nil
+}
+
+type memDiscordIngestSink struct {
+	onCheck  func([]string)
+	onIngest func(DiscordIngestMeta, []byte) string
+}
+
+func (m *memDiscordIngestSink) ExistingSources(_ context.Context, paths []string) (map[string]bool, error) {
+	if m.onCheck != nil {
+		m.onCheck(paths)
+	}
+	return map[string]bool{}, nil
+}
+
+func (m *memDiscordIngestSink) Ingest(_ context.Context, meta DiscordIngestMeta, fileBytes []byte) (string, error) {
+	return m.onIngest(meta, fileBytes), nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return fn(r)
 }

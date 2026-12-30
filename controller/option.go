@@ -86,7 +86,15 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "GalleryS3SecretConfigured" || k == gallery.OptionStorageMounts {
+		if k == "theme.frontend" ||
+			k == "billing_setting.billing_mode" ||
+			k == "billing_setting.billing_expr" ||
+			k == "ResendKeyConfigured" ||
+			k == "GalleryS3SecretConfigured" ||
+			k == gallery.OptionStorageMounts ||
+			k == gallery.OptionDiscordSyncConfig ||
+			k == gallery.OptionDiscordBotToken ||
+			k == gallery.OptionGalleryBotTokenHash {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -404,6 +412,9 @@ func UpdateOption(c *gin.Context) {
 		}
 	case gallery.OptionStorageMounts:
 		common.ApiErrorT(c, "Gallery storage mounts must be updated through the storage mount API")
+		return
+	case gallery.OptionDiscordSyncConfig, gallery.OptionDiscordBotToken, gallery.OptionGalleryBotTokenHash:
+		common.ApiErrorT(c, "Gallery Discord sync settings must be updated through the Discord sync API")
 		return
 	case gallery.OptionStorageBackend:
 		val := strings.ToLower(strings.TrimSpace(option.Value.(string)))

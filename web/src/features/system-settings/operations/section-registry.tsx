@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { SystemBehaviorSection } from '../general/system-behavior-section'
 import { EmailSettingsSection } from '../integrations/email-settings-section'
+import { GalleryDiscordSyncSection } from '../integrations/gallery-discord-sync-section'
 import { GalleryStorageSection } from '../integrations/gallery-storage-section'
 import { MonitoringSettingsSection } from '../integrations/monitoring-settings-section'
 import { WorkerSettingsSection } from '../integrations/worker-settings-section'
@@ -102,6 +103,11 @@ const OPERATIONS_SECTIONS = [
     id: 'gallery-storage',
     titleKey: 'Gallery Storage',
     build: () => <GalleryStorageSection />,
+  },
+  {
+    id: 'gallery-discord-sync',
+    titleKey: 'Gallery Discord Sync',
+    build: () => <GalleryDiscordSyncSection />,
   },
   {
     id: 'logs',

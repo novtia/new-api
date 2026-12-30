@@ -17,7 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { PanelLeft } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -78,9 +82,16 @@ import {
 } from './constants'
 import './gallery.css'
 import { detectR18Hint, parsePngPreviewBuffer } from './lib/png-meta'
+import {
+  buildGalleryProgressKey,
+  loadGalleryReadingProgress,
+  saveGalleryReadingProgress,
+  type GalleryReadingProgress,
+} from './lib/reading-progress'
 import { extractZipImagesClient, gatherDroppedFiles } from './lib/zip-extract'
 import type {
   GalleryArtwork,
+  GalleryArtworksResponse,
   GalleryCollection,
   GalleryLayoutMode,
   GalleryQueryParams,
@@ -200,10 +211,67 @@ export function GalleryPage() {
     return () => window.clearTimeout(timer)
   }, [search])
 
-  // Reset scroll position when switching scopes/galleries so infinite scroll starts from page 1.
-  useEffect(() => {
-    window.scrollTo({ top: 0 })
-  }, [activeScope])
+  const [pagesByNumber, setPagesByNumber] = useState<
+    Record<number, GalleryArtworksResponse>
+  >({})
+  const [totalArtworks, setTotalArtworks] = useState(0)
+  const [isInitialLoading, setIsInitialLoading] = useState(true)
+  const [initialError, setInitialError] = useState<string | null>(null)
+  const [isFetchingPages, setIsFetchingPages] = useState(false)
+  const [refreshNonce, setRefreshNonce] = useState(0)
+  const [restoreTarget, setRestoreTarget] = useState<{
+    key: string
+    page: number
+    artworkId?: number
+    scrollY?: number
+    nonce: number
+  } | null>(null)
+  const pagesByNumberRef = useRef<Record<number, GalleryArtworksResponse>>({})
+  const totalArtworksRef = useRef(0)
+  const generationRef = useRef(0)
+  const restoreNonceRef = useRef(0)
+  const inFlightPagesRef = useRef<Set<number>>(new Set())
+  const pendingQueueRef = useRef<number[]>([])
+  const activePageRef = useRef(1)
+  const lastLoadedScopeRef = useRef<string | null>(null)
+
+  const authQuery = useQuery({
+    queryKey: galleryQueryKeys.auth(),
+    queryFn: fetchGalleryAuthMe,
+  })
+  const authUser = authQuery.data?.user ?? null
+  const discordAvailable = authQuery.data?.discord_available ?? true
+  const turnstileEnabled = authQuery.data?.turnstile_enabled ?? false
+  const turnstileSiteKey = authQuery.data?.turnstile_site_key ?? ''
+
+  const progressKey = useMemo(
+    () =>
+      buildGalleryProgressKey({
+        scope: activeScope,
+        q: debouncedSearch,
+        models: filterModels,
+        ratios: filterRatios,
+        meta: filterMeta,
+        artists: filterArtists,
+        sort,
+      }),
+    [
+      activeScope,
+      debouncedSearch,
+      filterModels,
+      filterRatios,
+      filterMeta,
+      filterArtists,
+      sort,
+    ]
+  )
+
+  const storedProgress = useMemo(() => {
+    if (!authUser || !progressKey) return null
+    return loadGalleryReadingProgress(authUser.id, progressKey)
+  }, [authUser, progressKey])
+
+  const scopeKey = progressKey ?? '__random__'
 
   const queryParams = useMemo<GalleryQueryParams>(
     () => ({
@@ -230,15 +298,6 @@ export function GalleryPage() {
     ]
   )
 
-  const authQuery = useQuery({
-    queryKey: galleryQueryKeys.auth(),
-    queryFn: fetchGalleryAuthMe,
-  })
-  const authUser = authQuery.data?.user ?? null
-  const discordAvailable = authQuery.data?.discord_available ?? true
-  const turnstileEnabled = authQuery.data?.turnstile_enabled ?? false
-  const turnstileSiteKey = authQuery.data?.turnstile_site_key ?? ''
-
   const quotaQuery = useQuery({
     queryKey: galleryQueryKeys.quota(),
     queryFn: fetchGalleryQuota,
@@ -254,24 +313,6 @@ export function GalleryPage() {
     queryFn: fetchGalleryArtists,
     enabled: Boolean(authUser),
   })
-  const artworksQuery = useInfiniteQuery({
-    queryKey: galleryQueryKeys.artworks(queryParams),
-    initialPageParam: 1,
-    queryFn: ({ pageParam }) =>
-      fetchGalleryArtworks({ ...queryParams, page: pageParam }),
-    enabled: Boolean(authUser),
-    getNextPageParam: (lastPage, allPages) => {
-      const loadedCount = allPages.reduce((sum, p) => sum + p.items.length, 0)
-      if (
-        lastPage.items.length === 0 ||
-        lastPage.items.length < lastPage.page_size ||
-        loadedCount >= lastPage.total
-      ) {
-        return undefined
-      }
-      return allPages.length + 1
-    },
-  })
 
   const collections = useMemo(
     () => collectionsQuery.data?.items ?? [],
@@ -279,10 +320,12 @@ export function GalleryPage() {
   )
   const counts = collectionsQuery.data?.counts ?? { all: 0, fav: 0, recent: 0 }
   const artworks = useMemo(() => {
-    const pages = artworksQuery.data?.pages ?? []
+    const orderedPages = Object.values(pagesByNumber).sort(
+      (a, b) => a.page - b.page
+    )
     const seen = new Set<number>()
     const list: GalleryArtwork[] = []
-    for (const page of pages) {
+    for (const page of orderedPages) {
       for (const item of page.items) {
         if (seen.has(item.id)) continue
         seen.add(item.id)
@@ -290,16 +333,204 @@ export function GalleryPage() {
       }
     }
     return list
-  }, [artworksQuery.data?.pages])
-  const totalArtworks = artworksQuery.data?.pages[0]?.total ?? 0
-  const hasNextArtworksPage = Boolean(artworksQuery.hasNextPage)
-  const isFetchingNextArtworksPage = artworksQuery.isFetchingNextPage
-  const fetchNextArtworksPage = artworksQuery.fetchNextPage
-  const handleLoadMoreArtworks = useCallback(() => {
-    if (hasNextArtworksPage && !isFetchingNextArtworksPage) {
-      void fetchNextArtworksPage()
+  }, [pagesByNumber])
+
+  const handleReadingProgressChange = useCallback(
+    (progress: GalleryReadingProgress) => {
+      if (!authUser || !progressKey) return
+      saveGalleryReadingProgress(authUser.id, progressKey, progress)
+    },
+    [authUser, progressKey]
+  )
+
+  const handleActivePageChange = useCallback((page: number) => {
+    activePageRef.current = page
+  }, [])
+
+  const handleRestoreHandled = useCallback((nonce: number) => {
+    setRestoreTarget((prev) => (prev && prev.nonce === nonce ? null : prev))
+  }, [])
+
+  const pumpPageQueue = useCallback(
+    (gen: number) => {
+      const maxConcurrent = 3
+      while (
+        inFlightPagesRef.current.size < maxConcurrent &&
+        pendingQueueRef.current.length > 0
+      ) {
+        const nextPage = pendingQueueRef.current.shift()
+        if (nextPage == null) break
+        if (
+          pagesByNumberRef.current[nextPage] ||
+          inFlightPagesRef.current.has(nextPage)
+        ) {
+          continue
+        }
+        inFlightPagesRef.current.add(nextPage)
+        setIsFetchingPages(true)
+        void fetchGalleryArtworks({ ...queryParams, page: nextPage })
+          .then((res) => {
+            if (generationRef.current !== gen) return
+            const nextMap = {
+              ...pagesByNumberRef.current,
+              [res.page]: res,
+            }
+            pagesByNumberRef.current = nextMap
+            setPagesByNumber(nextMap)
+            if (res.total !== totalArtworksRef.current) {
+              totalArtworksRef.current = res.total
+              setTotalArtworks(res.total)
+            }
+          })
+          .catch((err) => {
+            if (generationRef.current === gen) {
+              handleServerError(err)
+            }
+          })
+          .finally(() => {
+            if (generationRef.current !== gen) return
+            inFlightPagesRef.current.delete(nextPage)
+            pumpPageQueue(gen)
+            if (
+              inFlightPagesRef.current.size === 0 &&
+              pendingQueueRef.current.length === 0
+            ) {
+              setIsFetchingPages(false)
+            }
+          })
+      }
+    },
+    [queryParams]
+  )
+
+  const handleEnsurePages = useCallback(
+    (pageNums: number[]) => {
+      const total = totalArtworksRef.current
+      const maxPage =
+        total > 0 ? Math.max(1, Math.ceil(total / GALLERY_PAGE_SIZE)) : 1
+      const toEnqueue: number[] = []
+      for (const raw of pageNums) {
+        const p = Math.floor(raw)
+        if (p < 1 || p > maxPage) continue
+        if (pagesByNumberRef.current[p] || inFlightPagesRef.current.has(p)) {
+          continue
+        }
+        if (!toEnqueue.includes(p)) toEnqueue.push(p)
+      }
+      if (toEnqueue.length === 0) return
+
+      // Latest-first priority queue capped at 6 so rapid scrollbar dragging always
+      // serves the viewport's current pages first instead of stale passed-over pages.
+      const remaining = pendingQueueRef.current.filter(
+        (p) => !toEnqueue.includes(p)
+      )
+      pendingQueueRef.current = [...toEnqueue, ...remaining].slice(0, 6)
+      pumpPageQueue(generationRef.current)
+    },
+    [pumpPageQueue]
+  )
+
+  // Initial load on auth / filter / scope / sort / invalidation changes.
+  useEffect(() => {
+    if (!authUser) return
+    const gen = ++generationRef.current
+    const isSameScopeRefresh = lastLoadedScopeRef.current === scopeKey
+    lastLoadedScopeRef.current = scopeKey
+    inFlightPagesRef.current.clear()
+    pendingQueueRef.current = []
+    setIsFetchingPages(false)
+    setInitialError(null)
+    if (!isSameScopeRefresh) {
+      pagesByNumberRef.current = {}
+      totalArtworksRef.current = 0
+      setPagesByNumber({})
+      setTotalArtworks(0)
+      setIsInitialLoading(true)
+      activePageRef.current = 1
     }
-  }, [hasNextArtworksPage, isFetchingNextArtworksPage, fetchNextArtworksPage])
+
+    const targetPage = isSameScopeRefresh
+      ? Math.max(1, activePageRef.current)
+      : Math.max(1, storedProgress?.page ?? 1)
+    const initialPages =
+      targetPage > 1 ? [targetPage - 1, targetPage, targetPage + 1] : [1]
+
+    void Promise.all(
+      initialPages.map((page) => fetchGalleryArtworks({ ...queryParams, page }))
+    )
+      .then(async (fetched) => {
+        if (generationRef.current !== gen) return
+        const actualTotal = fetched[0]?.total ?? 0
+        const actualTotalPages = Math.max(
+          1,
+          Math.ceil(actualTotal / GALLERY_PAGE_SIZE)
+        )
+        let resolvedPage = Math.min(targetPage, actualTotalPages)
+        let validPages = fetched.filter(
+          (res) => res.items.length > 0 || res.page === 1
+        )
+        if (actualTotal > 0 && validPages.length === 0) {
+          resolvedPage = actualTotalPages
+          const tailNums =
+            actualTotalPages > 1
+              ? [actualTotalPages - 1, actualTotalPages]
+              : [1]
+          const tailFetched = await Promise.all(
+            tailNums.map((page) =>
+              fetchGalleryArtworks({ ...queryParams, page })
+            )
+          )
+          if (generationRef.current !== gen) return
+          validPages = tailFetched.filter(
+            (res) => res.items.length > 0 || res.page === 1
+          )
+        }
+
+        const nextMap: Record<number, GalleryArtworksResponse> = {}
+        for (const p of validPages) nextMap[p.page] = p
+        pagesByNumberRef.current = nextMap
+        totalArtworksRef.current = actualTotal
+        setPagesByNumber(nextMap)
+        setTotalArtworks(actualTotal)
+        setIsInitialLoading(false)
+
+        if (!isSameScopeRefresh) {
+          if (
+            storedProgress &&
+            (resolvedPage > 1 ||
+              storedProgress.artworkId != null ||
+              (storedProgress.scrollY ?? 0) > 0)
+          ) {
+            setRestoreTarget({
+              key: scopeKey,
+              page: resolvedPage,
+              artworkId: storedProgress.artworkId,
+              scrollY: storedProgress.scrollY,
+              nonce: ++restoreNonceRef.current,
+            })
+          } else {
+            setRestoreTarget({
+              key: scopeKey,
+              page: 1,
+              scrollY: 0,
+              nonce: ++restoreNonceRef.current,
+            })
+          }
+        }
+      })
+      .catch((err) => {
+        if (generationRef.current !== gen) return
+        setIsInitialLoading(false)
+        setInitialError(
+          err instanceof Error ? err.message : t('Failed to load artworks')
+        )
+      })
+  }, [authUser, queryParams, scopeKey, storedProgress, refreshNonce, t])
+
+  const activeRestoreTarget =
+    restoreTarget != null && restoreTarget.key === scopeKey
+      ? restoreTarget
+      : null
   const myGalleries = useMemo(
     () =>
       collections.filter(
@@ -310,6 +541,7 @@ export function GalleryPage() {
 
   const invalidateAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: galleryQueryKeys.all })
+    setRefreshNonce((prev) => prev + 1)
   }, [queryClient])
 
   const mapDiscordAuthError = useCallback(
@@ -1460,22 +1692,23 @@ export function GalleryPage() {
 
             <main className='min-w-0 flex-1'>
               <GalleryCanvas
-                resetScrollKey={activeScope}
                 scopeTitle={scopeTitle}
-              scopeIsPrivate={activeCollection?.visibility === 'private'}
-              artworks={artworks}
-              total={totalArtworks}
-              myGalleries={myGalleries}
-              isLoading={artworksQuery.isLoading}
-              isError={artworksQuery.isError}
-              errorMessage={
-                artworksQuery.error instanceof Error
-                  ? artworksQuery.error.message
-                  : undefined
-              }
-              hasNextPage={hasNextArtworksPage}
-              isFetchingNextPage={isFetchingNextArtworksPage}
-              onLoadMore={handleLoadMoreArtworks}
+                scopeIsPrivate={activeCollection?.visibility === 'private'}
+                pagesByNumber={pagesByNumber}
+                artworks={artworks}
+                total={totalArtworks}
+                pageSize={GALLERY_PAGE_SIZE}
+                progressKey={progressKey}
+                restoreTarget={activeRestoreTarget}
+                isFetchingPages={isFetchingPages}
+                myGalleries={myGalleries}
+                isLoading={isInitialLoading}
+                isError={initialError != null}
+                errorMessage={initialError ?? undefined}
+                onEnsurePages={handleEnsurePages}
+                onActivePageChange={handleActivePageChange}
+                onRestoreHandled={handleRestoreHandled}
+                onReadingProgressChange={handleReadingProgressChange}
               layout={layout}
               density={density}
               sort={sort}
@@ -1488,7 +1721,7 @@ export function GalleryPage() {
               inspectedId={inspected?.id ?? null}
               activeFilterTokens={activeFilterTokens}
               canManageArtwork={canManageArtwork}
-              onRetry={() => void artworksQuery.refetch()}
+              onRetry={() => setRefreshNonce((prev) => prev + 1)}
               onResetFilters={resetFilters}
               onOpenUpload={() => openUploadForGallery(null)}
               onLayoutChange={setLayout}

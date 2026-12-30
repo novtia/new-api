@@ -484,6 +484,7 @@ func (m *MultiGalleryStorage) DeleteOriginal(key string) error {
 }
 
 func (m *MultiGalleryStorage) DeleteThumb(key string) error {
+	RemoveCachedThumbs(m.RootDir(), key)
 	var firstErr error
 	for _, r := range m.readers {
 		if err := r.DeleteThumb(key); err != nil && firstErr == nil {

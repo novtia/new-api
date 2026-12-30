@@ -89,6 +89,9 @@ func InitOptionMap() {
 	common.OptionMap["WorkerValidKey"] = system_setting.WorkerValidKey
 	common.OptionMap["WorkerAllowHttpImageRequestEnabled"] = strconv.FormatBool(system_setting.WorkerAllowHttpImageRequestEnabled)
 	common.OptionMap["GalleryStorageMounts"] = ""
+	common.OptionMap["GalleryDiscordSyncConfig"] = ""
+	common.OptionMap["GalleryDiscordBotToken"] = ""
+	common.OptionMap["GalleryBotTokenHash"] = ""
 	common.OptionMap["GalleryStorageBackend"] = "local"
 	common.OptionMap["GalleryS3Endpoint"] = ""
 	common.OptionMap["GalleryS3Region"] = ""

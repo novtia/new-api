@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -57,6 +59,46 @@ func GetGalleryStorage() (gallery.GalleryStorage, error) {
 	galleryStorageInst = next
 	galleryStorageSig = sig
 	return next, nil
+}
+
+// StartGalleryThumbWarmup fills the VPS-local thumbnail cache (full and grid sizes)
+// in the background so first-time grid scrolling never waits on object storage.
+func StartGalleryThumbWarmup() {
+	if !common.IsMasterNode {
+		return
+	}
+	go func() {
+		store, err := GetGalleryStorage()
+		if err != nil || store.RootDir() == "" {
+			return
+		}
+		var keys []string
+		if err := model.DB.Model(&model.GalleryArtwork{}).
+			Where("thumb_key <> ?", "").
+			Order("id desc").
+			Pluck("thumb_key", &keys).Error; err != nil {
+			common.SysError(fmt.Sprintf("gallery: thumb warmup query failed: %v", err))
+			return
+		}
+		started := time.Now()
+		sem := make(chan struct{}, 3)
+		var wg sync.WaitGroup
+		var failed atomic.Int64
+		for _, key := range keys {
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				rc, _, err := gallery.OpenCachedThumb(context.Background(), store, key, gallery.GridThumbMaxEdge)
+				if err != nil {
+					failed.Add(1)
+					return
+				}
+				_ = rc.Close()
+			})
+		}
+		wg.Wait()
+		common.SysLog(fmt.Sprintf("gallery: thumb cache warmed %d thumbnails (%d failed) in %s", len(keys), failed.Load(), time.Since(started).Round(time.Second)))
+	}()
 }
 
 type GalleryArtworkDTO struct {
@@ -822,17 +864,48 @@ func resolveOrCreateUserCollection(tx *gorm.DB, userID int, galleryID *int, auto
 }
 
 type saveArtworkParams struct {
-	UserID        int
-	IsAdmin       bool
-	Filename      string
-	SourcePath    string
-	AutoGallery   string
-	GalleryID     *int
-	Visibility    string
-	ForceR18      bool
-	StripMetadata bool
-	Dedup         bool
-	Data          []byte
+	UserID            int
+	CollectionOwnerID int
+	SharedCollection  bool
+	IsAdmin           bool
+	Title             string
+	Filename          string
+	SourcePath        string
+	AutoGallery       string
+	GalleryID         *int
+	Visibility        string
+	ForceR18          bool
+	RequireMetadata   bool
+	StripMetadata     bool
+	Dedup             bool
+	DedupPublic       bool
+	CheckSourcePath   bool
+	CreatedAt         int64
+	Data              []byte
+}
+
+func resolveArtworkCollection(tx *gorm.DB, p saveArtworkParams) (*model.GalleryCollection, error) {
+	if !p.SharedCollection || (p.GalleryID != nil && *p.GalleryID > 0) {
+		return resolveOrCreateUserCollection(tx, p.UserID, p.GalleryID, p.AutoGallery, p.Visibility)
+	}
+	name := strings.TrimSpace(p.AutoGallery)
+	if name == "" {
+		return nil, nil
+	}
+	if len([]rune(name)) > 40 {
+		name = string([]rune(name)[:40])
+	}
+	vis := model.NormalizeGalleryVisibility(p.Visibility)
+	if vis == model.GalleryVisibilityPublic {
+		if existing, err := model.FindPublicGalleryCollectionByName(tx, name); err == nil {
+			return existing, nil
+		}
+	}
+	ownerID := p.CollectionOwnerID
+	if ownerID <= 0 {
+		ownerID = p.UserID
+	}
+	return resolveOrCreateUserCollection(tx, ownerID, nil, name, vis)
 }
 
 func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p saveArtworkParams) uploadResultItem {
@@ -840,6 +913,16 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 	if displayName == "." || displayName == "/" || displayName == "" {
 		displayName = "artwork.png"
 	}
+	srcPath := strings.TrimSpace(p.SourcePath)
+	if len(srcPath) > 500 {
+		srcPath = srcPath[:500]
+	}
+	if p.CheckSourcePath && srcPath != "" {
+		if exists, err := model.HasGalleryArtworkSourcePath(model.DB, srcPath); err == nil && exists {
+			return uploadResultItem{Filename: displayName, Status: "dup", Message: "Source already imported"}
+		}
+	}
+
 	rawBytes := p.Data
 	meta := gallery.ParsedMetadata{}
 	if p.StripMetadata {
@@ -848,6 +931,9 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 	} else {
 		meta = gallery.ParseImageMetadata(rawBytes, displayName)
 	}
+	if p.RequireMetadata && !meta.HasMetadata {
+		return uploadResultItem{Filename: displayName, Status: "skipped", Message: "Missing image metadata"}
+	}
 
 	validated, err := gallery.ValidateAndBuildThumb(cfg, rawBytes)
 	if err != nil {
@@ -855,7 +941,12 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 	}
 
 	if p.Dedup {
-		dup, err := model.HasUserGalleryArtworkSha256(model.DB, p.UserID, validated.Sha256)
+		var dup bool
+		if p.DedupPublic {
+			dup, err = model.HasPublicGalleryArtworkSha256(model.DB, validated.Sha256)
+		} else {
+			dup, err = model.HasUserGalleryArtworkSha256(model.DB, p.UserID, validated.Sha256)
+		}
 		if err == nil && dup {
 			return uploadResultItem{Filename: displayName, Status: "dup", Message: "Duplicate image skipped"}
 		}
@@ -876,7 +967,10 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 	if cfg.UseLocalDisk() {
 		disk = gallery.StatDisk(cfg.StorageDir)
 	}
-	title := strings.TrimSuffix(displayName, filepath.Ext(displayName))
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		title = strings.TrimSuffix(displayName, filepath.Ext(displayName))
+	}
 	if len([]rune(title)) > 120 {
 		title = string([]rune(title)[:120])
 	}
@@ -889,8 +983,23 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 		if err := model.LockGalleryQuota(tx); err != nil {
 			return err
 		}
+		if p.CheckSourcePath && srcPath != "" {
+			exists, err := model.HasGalleryArtworkSourcePath(tx, srcPath)
+			if err != nil {
+				return err
+			}
+			if exists {
+				return errors.New("dup")
+			}
+		}
 		if p.Dedup {
-			dup, err := model.HasUserGalleryArtworkSha256(tx, p.UserID, validated.Sha256)
+			var dup bool
+			var err error
+			if p.DedupPublic {
+				dup, err = model.HasPublicGalleryArtworkSha256(tx, validated.Sha256)
+			} else {
+				dup, err = model.HasUserGalleryArtworkSha256(tx, p.UserID, validated.Sha256)
+			}
 			if err != nil {
 				return err
 			}
@@ -898,7 +1007,7 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 				return errors.New("dup")
 			}
 		}
-		col, err := resolveOrCreateUserCollection(tx, p.UserID, p.GalleryID, p.AutoGallery, p.Visibility)
+		col, err := resolveArtworkCollection(tx, p)
 		if err != nil {
 			return err
 		}
@@ -923,9 +1032,9 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 			return err
 		}
 		now := common.GetTimestamp()
-		srcPath := p.SourcePath
-		if len(srcPath) > 500 {
-			srcPath = srcPath[:500]
+		createdAt := now
+		if p.CreatedAt > 0 {
+			createdAt = p.CreatedAt
 		}
 		art := &model.GalleryArtwork{
 			OwnerId:             p.UserID,
@@ -956,7 +1065,7 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 			HasMetadata:         meta.HasMetadata,
 			LikesCount:          0,
 			SortOrder:           minOrder - 1,
-			CreatedAt:           now,
+			CreatedAt:           createdAt,
 			UpdatedAt:           now,
 		}
 		art.SetArtists(meta.Artists)

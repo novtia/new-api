@@ -840,4 +840,126 @@ describe('GalleryPage', () => {
       revokeObjectURLSpy.mockRestore()
     }
   })
+
+  it('loads only the [P-1, P, P+1] sliding window on far jumps and keeps adjacent pages ready', async () => {
+    const requestedPages: number[] = []
+    const [firstMock] = mockArtworks
+    if (!firstMock) throw new Error('missing mock artwork')
+
+    const makePageItems = (page: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const id = (page - 1) * 60 + idx + 1
+        return {
+          ...firstMock,
+          id,
+          title: `Art ${id}`,
+        }
+      })
+
+    const scrollToSpy = vi
+      .spyOn(window, 'scrollTo')
+      .mockImplementation(() => {})
+
+    vi.spyOn(api, 'get').mockImplementation((url: string) => {
+      if (url === '/api/gallery/auth/me') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              user: {
+                id: 7,
+                discord_id: '123456789012345678',
+                username: 'moyan_dc',
+                display_name: 'moyan',
+                avatar_url: '',
+                is_admin: false,
+              },
+              discord_available: true,
+              turnstile_enabled: false,
+              turnstile_site_key: '',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/quota') {
+        return Promise.resolve({ data: { success: true, data: mockQuota } })
+      }
+      if (url === '/api/gallery/collections') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [],
+              counts: { all: 1500, fav: 0, recent: 1500 },
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/artists') {
+        return Promise.resolve({ data: { success: true, data: [] } })
+      }
+      if (url.startsWith('/api/gallery/artworks')) {
+        const parsed = new URL(url, 'http://localhost')
+        const page = Number(parsed.searchParams.get('page') ?? '1')
+        requestedPages.push(page)
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: makePageItems(page, 60),
+              total: 1500,
+              page,
+              page_size: 60,
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`unexpected GET ${url}`))
+    })
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <GalleryPage />
+        </ThemeProvider>
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByLabelText('Art 1 (R18)')).toBeInTheDocument()
+    requestedPages.length = 0
+
+    // Far jump from page 1 -> page 20 fetches ONLY [19, 20, 21] (never pages 2..18).
+    const input = await screen.findByRole('textbox', { name: 'Page number' })
+    await user.click(input)
+    await user.clear(input)
+    await user.type(input, '20{Enter}')
+
+    await waitFor(() => expect(requestedPages).toEqual([19, 20, 21]))
+    expect(await screen.findByLabelText('Art 1081 (R18)')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Art 1141 (R18)')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Art 1201 (R18)')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Art 1 (R18)')).not.toBeInTheDocument()
+
+    // Moving to page 19 reuses cached 19/20 and proactively prefetches page 18.
+    requestedPages.length = 0
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    await waitFor(() =>
+      expect(scrollToSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ behavior: 'smooth' })
+      )
+    )
+    await waitFor(() => expect(requestedPages).toEqual([18]))
+
+    // Back to top reuses cached page 1 (0 refetches for page 1) and scrolls smoothly to top.
+    await user.click(screen.getByRole('button', { name: 'Back to top' }))
+    await waitFor(() =>
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+    )
+    expect(await screen.findByLabelText('Art 1 (R18)')).toBeInTheDocument()
+    scrollToSpy.mockRestore()
+  })
 })

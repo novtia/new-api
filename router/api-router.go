@@ -81,6 +81,13 @@ func SetApiRouter(router *gin.Engine) {
 			galleryRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), controller.TryGalleryUserAuth(), middleware.DisableCache(), controller.GalleryLogout)
 			galleryRoute.GET("/showcase", middleware.DisableCache(), controller.GetGalleryShowcase)
 
+			galleryBot := galleryRoute.Group("/bot")
+			galleryBot.Use(controller.GalleryBotAuth(), middleware.DisableCache())
+			{
+				galleryBot.POST("/check", controller.CheckGalleryBotSources)
+				galleryBot.POST("/ingest", controller.IngestGalleryBotArtwork)
+			}
+
 			galleryRead := galleryRoute.Group("")
 			galleryRead.Use(controller.GalleryUserAuth(), middleware.DisableCache())
 			{
@@ -269,6 +276,11 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.POST("/gallery_storage/mounts/:id/activate", controller.ActivateGalleryStorageMount)
 			optionRoute.DELETE("/gallery_storage/mounts/:id", controller.DeleteGalleryStorageMount)
 			optionRoute.POST("/gallery_storage/test", controller.TestGalleryStorageConnection)
+			optionRoute.GET("/gallery_discord", controller.GetGalleryDiscordSyncConfig)
+			optionRoute.PUT("/gallery_discord", controller.UpdateGalleryDiscordSyncConfig)
+			optionRoute.POST("/gallery_discord/sync", controller.TriggerGalleryDiscordSync)
+			optionRoute.POST("/gallery_discord/bot_token/rotate", controller.RotateGalleryBotToken)
+			optionRoute.DELETE("/gallery_discord/bot_token", controller.RevokeGalleryBotToken)
 			optionRoute.PUT("/passkey/domains", controller.UpdatePasskeyDomains)
 			optionRoute.GET("/model_pricing", controller.GetModelPricingConfig)
 			optionRoute.GET("/model_pricing/issues", controller.GetModelPricingIssues)

@@ -118,6 +118,18 @@ type GalleryQuotaLock struct {
 	UpdatedAt int64 `json:"updated_at" gorm:"type:bigint;not null"`
 }
 
+// GalleryDiscordSyncState stores per-channel/thread sync cursors in the primary
+// database so Discord backfill and incremental polling survive restarts across
+// SQLite, MySQL, and PostgreSQL without local state files.
+type GalleryDiscordSyncState struct {
+	StreamId         string `json:"stream_id" gorm:"type:varchar(32);primaryKey"`
+	BackfillDone     bool   `json:"backfill_done" gorm:"not null"`
+	BackfillBeforeId string `json:"backfill_before_id" gorm:"type:varchar(32)"`
+	PendingNewestId  string `json:"pending_newest_id" gorm:"type:varchar(32)"`
+	LastMessageId    string `json:"last_message_id" gorm:"type:varchar(32)"`
+	UpdatedAt        int64  `json:"updated_at" gorm:"type:bigint;not null"`
+}
+
 type GalleryQuotaUsage struct {
 	PrivateUsedUser  int64
 	TotalPrivateUsed int64
@@ -291,6 +303,52 @@ func HasUserGalleryArtworkSha256(db *gorm.DB, ownerID int, sha256Hex string) (bo
 	return count > 0, err
 }
 
+func HasPublicGalleryArtworkSha256(db *gorm.DB, sha256Hex string) (bool, error) {
+	if sha256Hex == "" {
+		return false, nil
+	}
+	var count int64
+	err := db.Model(&GalleryArtwork{}).
+		Where("effective_visibility = ? AND sha256 = ?", GalleryVisibilityPublic, sha256Hex).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func HasGalleryArtworkSourcePath(db *gorm.DB, sourcePath string) (bool, error) {
+	if sourcePath == "" {
+		return false, nil
+	}
+	var count int64
+	err := db.Model(&GalleryArtwork{}).
+		Where("source_path = ?", sourcePath).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func ExistingGallerySourcePaths(db *gorm.DB, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return []string{}, nil
+	}
+	var rows []string
+	err := db.Model(&GalleryArtwork{}).
+		Where("source_path IN ?", paths).
+		Pluck("source_path", &rows).Error
+	return rows, err
+}
+
+func FindPublicGalleryCollectionByName(db *gorm.DB, name string) (*GalleryCollection, error) {
+	var col GalleryCollection
+	if err := db.Where("visibility = ? AND name = ?", GalleryVisibilityPublic, name).
+		Order("id asc").
+		Take(&col).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrGalleryNotFound
+		}
+		return nil, err
+	}
+	return &col, nil
+}
+
 func GetGalleryCollectionByID(db *gorm.DB, id int) (*GalleryCollection, error) {
 	var col GalleryCollection
 	if err := db.Where("id = ?", id).Take(&col).Error; err != nil {
@@ -336,7 +394,7 @@ func IsDiscordBannedInClaims(db *gorm.DB, discordID string) (bool, error) {
 	return count > 0, nil
 }
 
-func UpsertGalleryDiscordUser(db *gorm.DB, discordID, username, displayName, avatarHash string) (*GalleryUser, error) {
+func upsertGalleryDiscordProfile(db *gorm.DB, discordID, username, displayName, avatarHash string, updateLastLogin bool) (*GalleryUser, error) {
 	bannedInClaims, err := IsDiscordBannedInClaims(db, discordID)
 	if err != nil {
 		return nil, err
@@ -355,7 +413,9 @@ func UpsertGalleryDiscordUser(db *gorm.DB, discordID, username, displayName, ava
 		user.DisplayName = displayName
 		user.AvatarHash = avatarHash
 		user.UpdatedAt = now
-		user.LastLoginAt = now
+		if updateLastLogin {
+			user.LastLoginAt = now
+		}
 		if err := db.Save(&user).Error; err != nil {
 			return nil, err
 		}
@@ -363,6 +423,10 @@ func UpsertGalleryDiscordUser(db *gorm.DB, discordID, username, displayName, ava
 	}
 	if !errors.Is(findErr, gorm.ErrRecordNotFound) {
 		return nil, findErr
+	}
+	var lastLogin int64
+	if updateLastLogin {
+		lastLogin = now
 	}
 	user = GalleryUser{
 		DiscordId:   discordID,
@@ -372,7 +436,7 @@ func UpsertGalleryDiscordUser(db *gorm.DB, discordID, username, displayName, ava
 		Banned:      false,
 		CreatedAt:   now,
 		UpdatedAt:   now,
-		LastLoginAt: now,
+		LastLoginAt: lastLogin,
 	}
 	if err := db.Create(&user).Error; err != nil {
 		if isUniqueViolation(err) {
@@ -386,6 +450,16 @@ func UpsertGalleryDiscordUser(db *gorm.DB, discordID, username, displayName, ava
 		return nil, err
 	}
 	return &user, nil
+}
+
+func UpsertGalleryDiscordUser(db *gorm.DB, discordID, username, displayName, avatarHash string) (*GalleryUser, error) {
+	return upsertGalleryDiscordProfile(db, discordID, username, displayName, avatarHash, true)
+}
+
+// UpsertGalleryAuthorProfile records Discord author metadata for bot-ingested
+// artworks without modifying LastLoginAt.
+func UpsertGalleryAuthorProfile(db *gorm.DB, discordID, username, displayName, avatarHash string) (*GalleryUser, error) {
+	return upsertGalleryDiscordProfile(db, discordID, username, displayName, avatarHash, false)
 }
 
 func CreateGallerySession(db *gorm.DB, galleryUserID int, tokenHash string, ttlSeconds int64) (*GallerySession, error) {
@@ -633,4 +707,34 @@ func GalleryCollectionArtworksTotalBytes(tx *gorm.DB, galleryID int, visibilityF
 		return 0, err
 	}
 	return row.Total, nil
+}
+
+func GetGalleryDiscordSyncState(db *gorm.DB, streamID string) (*GalleryDiscordSyncState, error) {
+	var st GalleryDiscordSyncState
+	err := db.Where("stream_id = ?", streamID).Take(&st).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &GalleryDiscordSyncState{StreamId: streamID}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func SaveGalleryDiscordSyncState(db *gorm.DB, st *GalleryDiscordSyncState) error {
+	if st == nil || strings.TrimSpace(st.StreamId) == "" {
+		return nil
+	}
+	row := *st
+	row.UpdatedAt = common.GetTimestamp()
+	return db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "stream_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"backfill_done",
+			"backfill_before_id",
+			"pending_newest_id",
+			"last_message_id",
+			"updated_at",
+		}),
+	}).Create(&row).Error
 }

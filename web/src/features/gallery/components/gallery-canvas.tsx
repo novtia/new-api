@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import {
-  ArrowUp,
   Check,
   Columns3,
   Eye,
@@ -30,7 +29,7 @@ import {
   MoreHorizontal,
   Rows3,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -74,14 +73,18 @@ import { GALLERY_SORT_OPTIONS } from '../constants'
 import {
   computeBentoMasonryLayout,
   computeJustifiedRows,
+  resolveColumnCount,
 } from '../lib/bento-layout'
 import { buildArtworkMetaJson, formatAspectRatio } from '../lib/format'
+import type { GalleryReadingProgress } from '../lib/reading-progress'
 import type {
   GalleryArtwork,
+  GalleryArtworksResponse,
   GalleryCollection,
   GalleryLayoutMode,
   GallerySortMode,
 } from '../types'
+import { GallerySideTools } from './gallery-side-tools'
 
 export interface GalleryCardClickModifiers {
   ctrlKey: boolean
@@ -90,18 +93,28 @@ export interface GalleryCardClickModifiers {
 }
 
 interface GalleryCanvasProps {
-  resetScrollKey?: string
   scopeTitle: string
   scopeIsPrivate: boolean
+  pagesByNumber: Record<number, GalleryArtworksResponse>
   artworks: GalleryArtwork[]
   total: number
+  pageSize: number
+  progressKey: string | null
+  restoreTarget: {
+    page: number
+    artworkId?: number
+    scrollY?: number
+    nonce: number
+  } | null
+  isFetchingPages?: boolean
   myGalleries: GalleryCollection[]
   isLoading: boolean
   isError: boolean
   errorMessage?: string
-  hasNextPage?: boolean
-  isFetchingNextPage?: boolean
-  onLoadMore?: () => void
+  onEnsurePages: (pages: number[]) => void
+  onActivePageChange: (page: number) => void
+  onRestoreHandled: (nonce: number) => void
+  onReadingProgressChange: (progress: GalleryReadingProgress) => void
   layout: GalleryLayoutMode
   density: number
   sort: GallerySortMode
@@ -165,20 +178,44 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
   const [containerWidth, setContainerWidth] = useState(1200)
   const [scrollbarBox, setScrollbarBox] = useState<{
     visible: boolean
-    showBackToTop: boolean
+    canScrollTop: boolean
     thumbHeight: number
     thumbTop: number
   }>({
     visible: false,
-    showBackToTop: false,
+    canScrollTop: false,
     thumbHeight: 0,
     thumbTop: 0,
   })
+  const [visiblePage, setVisiblePage] = useState(1)
+  const [currentPage, setCurrentPage] = useState(1)
+  const handledRestoreNonceRef = useRef<number | null>(null)
+  const latestProgressRef = useRef<GalleryReadingProgress | null>(null)
+  const saveTimerRef = useRef<number | null>(null)
+  const scrollLockRef = useRef<{
+    page: number
+    targetTop: number
+    until: number
+  } | null>(null)
+  const prevSlotHeightsRef = useRef<number[]>([])
+  const onProgressRef = useRef(props.onReadingProgressChange)
+  onProgressRef.current = props.onReadingProgressChange
+  const onRestoreHandledRef = useRef(props.onRestoreHandled)
+  onRestoreHandledRef.current = props.onRestoreHandled
+  const onEnsurePagesRef = useRef(props.onEnsurePages)
+  onEnsurePagesRef.current = props.onEnsurePages
+  const onActivePageChangeRef = useRef(props.onActivePageChange)
+  onActivePageChangeRef.current = props.onActivePageChange
   const [draggingId, setDraggingId] = useState<number | null>(null)
   const [dragOver, setDragOver] = useState<{
     id: number
     before: boolean
   } | null>(null)
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(props.total / Math.max(1, props.pageSize))
+  )
 
   useEffect(() => {
     const el = containerRef.current
@@ -193,110 +230,462 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
     return () => observer.disconnect()
   }, [])
 
-  const { hasNextPage, isFetchingNextPage, onLoadMore, resetScrollKey } = props
-
-  // Reset window scroll position when switching galleries/scopes.
-  useEffect(() => {
-    window.scrollTo({ top: 0 })
-  }, [resetScrollKey])
-
-  // Sync the custom scrollbar beside the artwork grid with real window scroll.
-  useEffect(() => {
-    const updateScrollbar = () => {
-      const el = containerRef.current
-      if (!el || window.innerWidth < 768) {
-        setScrollbarBox((prev) => (prev.visible ? { ...prev, visible: false } : prev))
-        return
+  // Compute deterministic per-page layout for every loaded page so slots are
+  // completely independent and never shuffle columns across page boundaries.
+  const sectionGap = containerWidth < 640 ? 10 : 12
+  const pageLayoutCache = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        page: number
+        height: number
+        masonry: ReturnType<typeof computeBentoMasonryLayout<GalleryArtwork>> | null
+        justified: ReturnType<typeof computeJustifiedRows<GalleryArtwork>> | null
       }
+    >()
+    const orderedPages = Object.values(props.pagesByNumber).sort(
+      (a, b) => a.page - b.page
+    )
+    const seen = new Set<number>()
+    for (const page of orderedPages) {
+      const uniqueItems: GalleryArtwork[] = []
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        uniqueItems.push(item)
+      }
+      if (props.layout === 'justified') {
+        const justified = computeJustifiedRows(
+          uniqueItems,
+          containerWidth,
+          props.density
+        )
+        let totalH = 0
+        for (let i = 0; i < justified.rows.length; i += 1) {
+          const row = justified.rows[i]
+          if (!row) continue
+          let rowH = 0
+          for (const entry of row.items) {
+            if (entry.height > rowH) rowH = entry.height
+          }
+          totalH += rowH + (i < justified.rows.length - 1 ? justified.gap : 0)
+        }
+        map.set(page.page, {
+          page: page.page,
+          height: Math.max(0, totalH),
+          masonry: null,
+          justified,
+        })
+      } else {
+        const masonry = computeBentoMasonryLayout(
+          uniqueItems,
+          containerWidth,
+          props.density,
+          props.layout
+        )
+        map.set(page.page, {
+          page: page.page,
+          height: masonry.containerHeight,
+          masonry,
+          justified: null,
+        })
+      }
+    }
+    return map
+  }, [props.pagesByNumber, containerWidth, props.density, props.layout])
+
+  const estimatedPageHeight = useMemo(() => {
+    let sum = 0
+    let count = 0
+    for (const seg of pageLayoutCache.values()) {
+      if (seg.height > 200) {
+        sum += seg.height
+        count += 1
+      }
+    }
+    if (count > 0) return Math.round(sum / count)
+    const cols = resolveColumnCount(Math.max(260, containerWidth), props.density)
+    return Math.max(800, Math.round((props.pageSize / Math.max(1, cols)) * 260))
+  }, [pageLayoutCache, containerWidth, props.density, props.pageSize])
+
+  // Skeleton card pattern painted as a CSS mask on every slot that has no mounted
+  // cards, so fast scrollbar drags always show card shapes instead of a blank void.
+  const skeletonMask = useMemo(() => {
+    const fallbackSizes = [
+      [832, 1216],
+      [832, 1216],
+      [1216, 832],
+      [832, 1216],
+      [1024, 1024],
+      [832, 1216],
+    ] as const
+    const source =
+      props.artworks.length >= 12
+        ? props.artworks.slice(0, props.pageSize)
+        : Array.from({ length: props.pageSize }, (_, i) => {
+            const [w, h] = fallbackSizes[i % fallbackSizes.length] ?? [832, 1216]
+            return { id: -(i + 1), width: w, height: h }
+          })
+    const items = source.map((item, i) => ({
+      id: -(i + 1),
+      width: item.width,
+      height: item.height,
+    }))
+    const width = Math.max(260, Math.round(containerWidth))
+    const rects: string[] = []
+    let patternHeight = 0
+    if (props.layout === 'justified') {
+      const justified = computeJustifiedRows(items, width, props.density)
+      for (const row of justified.rows) {
+        let x = 0
+        let rowH = 0
+        for (const entry of row.items) {
+          rects.push(
+            `<rect x='${x}' y='${patternHeight}' width='${entry.width}' height='${entry.height}' rx='2'/>`
+          )
+          x += entry.width + justified.gap
+          rowH = Math.max(rowH, entry.height)
+        }
+        patternHeight += rowH + justified.gap
+      }
+    } else {
+      const masonry = computeBentoMasonryLayout(
+        items,
+        width,
+        props.density,
+        props.layout
+      )
+      for (const entry of masonry.placed) {
+        rects.push(
+          `<rect x='${entry.left}' y='${entry.top}' width='${entry.width}' height='${entry.height}' rx='2'/>`
+        )
+      }
+      patternHeight = masonry.containerHeight + masonry.gap
+    }
+    patternHeight = Math.max(1, Math.round(patternHeight))
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${patternHeight}' fill='white'>${rects.join('')}</svg>`
+    const url = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+    return {
+      maskImage: url,
+      WebkitMaskImage: url,
+      maskSize: `${width}px ${patternHeight}px`,
+      WebkitMaskSize: `${width}px ${patternHeight}px`,
+      maskRepeat: 'repeat-y',
+      WebkitMaskRepeat: 'repeat-y',
+    } satisfies React.CSSProperties
+  }, [props.artworks, props.pageSize, props.layout, props.density, containerWidth])
+
+  const slotLayout = useMemo(() => {
+    const heights: number[] = []
+    const tops: number[] = []
+    let cursor = 0
+    for (let p = 1; p <= totalPages; p += 1) {
+      const seg = pageLayoutCache.get(p)
+      const h = seg ? seg.height : estimatedPageHeight
+      tops.push(cursor)
+      heights.push(h)
+      cursor += h + (p < totalPages ? sectionGap : 0)
+    }
+    return { heights, tops, totalHeight: cursor }
+  }, [totalPages, pageLayoutCache, estimatedPageHeight, sectionGap])
+
+  // Compensate scrollY before paint if a page slot above the viewport resolves
+  // with a slightly different actual height than the estimate.
+  useLayoutEffect(() => {
+    const prev = prevSlotHeightsRef.current
+    prevSlotHeightsRef.current = slotLayout.heights
+    if (
+      prev.length !== slotLayout.heights.length ||
+      dragStateRef.current ||
+      scrollLockRef.current ||
+      props.restoreTarget != null
+    ) {
+      return
+    }
+    let delta = 0
+    const stopIdx = Math.min(visiblePage - 1, slotLayout.heights.length)
+    for (let i = 0; i < stopIdx; i += 1) {
+      const nextH = slotLayout.heights[i] ?? 0
+      const prevH = prev[i] ?? 0
+      delta += nextH - prevH
+    }
+    if (Math.abs(delta) > 1) {
+      window.scrollBy(0, delta)
+    }
+  }, [slotLayout.heights, visiblePage, props.restoreTarget])
+
+  const flushReadingProgress = useCallback(() => {
+    if (saveTimerRef.current != null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (latestProgressRef.current) {
+      onProgressRef.current(latestProgressRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onUnload = () => flushReadingProgress()
+    window.addEventListener('pagehide', onUnload)
+    window.addEventListener('beforeunload', onUnload)
+    return () => {
+      window.removeEventListener('pagehide', onUnload)
+      window.removeEventListener('beforeunload', onUnload)
+      flushReadingProgress()
+    }
+  }, [flushReadingProgress])
+
+  // Restore saved reading progress (or reset to top) once per scope load.
+  useLayoutEffect(() => {
+    const target = props.restoreTarget
+    if (!target || props.isLoading || props.isError) return
+    if (handledRestoreNonceRef.current === target.nonce) return
+    handledRestoreNonceRef.current = target.nonce
+    const clampedPage = Math.min(Math.max(1, target.page), totalPages)
+    setVisiblePage(clampedPage)
+    setCurrentPage(clampedPage)
+    onActivePageChangeRef.current(clampedPage)
+    scrollLockRef.current = null
+
+    const el = containerRef.current
+    const maxScroll = Math.max(
+      0,
+      document.documentElement.scrollHeight - window.innerHeight
+    )
+    let top = 0
+    if (target.artworkId != null && el) {
+      const card = el.querySelector<HTMLElement>(
+        `[data-artwork-id="${target.artworkId}"]`
+      )
+      if (card) {
+        top = Math.max(0, card.getBoundingClientRect().top + window.scrollY - 96)
+      }
+    }
+    if (top === 0 && target.scrollY != null && target.scrollY > 0) {
+      top = target.scrollY
+    } else if (top === 0 && clampedPage > 1 && el) {
+      const gridTop = el.getBoundingClientRect().top + window.scrollY
+      const slotTop = slotLayout.tops[clampedPage - 1] ?? 0
+      top = Math.max(0, gridTop + slotTop - 88)
+    }
+    window.scrollTo({ top: Math.min(maxScroll, top) })
+    onRestoreHandledRef.current(target.nonce)
+  }, [
+    props.restoreTarget,
+    props.isLoading,
+    props.isError,
+    totalPages,
+    slotLayout.tops,
+  ])
+
+  // Real 60fps document scroll sync: updates custom scrollbar, active virtual page,
+  // triggers on-demand page fetches for visible slots, and saves reading progress.
+  useEffect(() => {
+    const updateScrollState = () => {
+      const el = containerRef.current
       const doc = document.documentElement
       const maxScroll = doc.scrollHeight - window.innerHeight
-      if (maxScroll <= 4) {
-        setScrollbarBox((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+      const canScrollTop = window.scrollY > 40
+      if (!el || window.innerWidth < 768 || maxScroll <= 4) {
+        setScrollbarBox((prev) =>
+          prev.visible || prev.canScrollTop !== canScrollTop
+            ? { ...prev, visible: false, canScrollTop }
+            : prev
+        )
+      } else {
+        const trackH =
+          trackRef.current && trackRef.current.getBoundingClientRect().height > 0
+            ? trackRef.current.getBoundingClientRect().height
+            : Math.max(80, window.innerHeight - 108)
+        const thumbH = Math.max(
+          36,
+          Math.round(trackH * (window.innerHeight / doc.scrollHeight))
+        )
+        const maxThumbTop = Math.max(0, trackH - thumbH)
+        const ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll))
+        setScrollbarBox({
+          visible: true,
+          canScrollTop,
+          thumbHeight: thumbH,
+          thumbTop: Math.round(ratio * maxThumbTop),
+        })
+      }
+
+      if (!el || props.isLoading || props.total <= 0) {
         return
       }
-      const trackH =
-        trackRef.current && trackRef.current.getBoundingClientRect().height > 0
-          ? trackRef.current.getBoundingClientRect().height
-          : Math.max(80, window.innerHeight - 84 - 68)
-      const thumbH = Math.max(36, Math.round(trackH * (window.innerHeight / doc.scrollHeight)))
-      const maxThumbTop = Math.max(0, trackH - thumbH)
-      const ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll))
-      setScrollbarBox({
-        visible: true,
-        showBackToTop: window.scrollY > 300,
-        thumbHeight: thumbH,
-        thumbTop: Math.round(ratio * maxThumbTop),
-      })
+
+      const lock = scrollLockRef.current
+      if (lock) {
+        const arrived =
+          (lock.targetTop > 0 || lock.page === 1) &&
+          Math.abs(window.scrollY - lock.targetTop) <= 12
+        if (arrived || Date.now() >= lock.until) {
+          scrollLockRef.current = null
+        } else {
+          setVisiblePage((prev) => (prev === lock.page ? prev : lock.page))
+          setCurrentPage((prev) => (prev === lock.page ? prev : lock.page))
+          return
+        }
+      }
+
+      const gridRect = el.getBoundingClientRect()
+      const gridTop = gridRect.top + window.scrollY
+      const viewportTopInGrid = Math.max(0, window.scrollY - gridTop)
+      const refY = viewportTopInGrid + 120
+
+      let nextPage = 1
+      for (let i = 0; i < slotLayout.tops.length; i += 1) {
+        const slotTop = slotLayout.tops[i] ?? 0
+        if (refY >= slotTop) {
+          nextPage = i + 1
+        } else {
+          break
+        }
+      }
+      nextPage = Math.min(totalPages, Math.max(1, nextPage))
+
+      setVisiblePage((prev) => (prev === nextPage ? prev : nextPage))
+      onActivePageChangeRef.current(nextPage)
+
+      // Determine which pages should be fetched for the current viewport position.
+      const toEnsure: number[] = [nextPage]
+      const slotTop = slotLayout.tops[nextPage - 1] ?? 0
+      const slotHeight = slotLayout.heights[nextPage - 1] ?? estimatedPageHeight
+      const posInSlot = Math.max(0, viewportTopInGrid - slotTop)
+      if (nextPage > 1 && posInSlot <= slotHeight * 0.35) {
+        toEnsure.push(nextPage - 1)
+      }
+      if (
+        nextPage < totalPages &&
+        (posInSlot + window.innerHeight >= slotHeight * (2 / 3) ||
+          (gridRect.height > 0 &&
+            window.innerHeight - gridRect.top >= gridRect.height * (2 / 3)))
+      ) {
+        toEnsure.push(nextPage + 1)
+      }
+      onEnsurePagesRef.current(toEnsure)
+
+      setCurrentPage((prev) => (prev === nextPage ? prev : nextPage))
+      if (props.progressKey && !props.restoreTarget) {
+        let anchorArtId = props.pagesByNumber[nextPage]?.items[0]?.id
+        const activeSection = el.querySelector<HTMLElement>(
+          `[data-gallery-page="${nextPage}"]`
+        )
+        if (activeSection) {
+          const cards =
+            activeSection.querySelectorAll<HTMLElement>('[data-artwork-id]')
+          for (const card of cards) {
+            const rect = card.getBoundingClientRect()
+            if (rect.bottom >= 24) {
+              const parsedId = Number.parseInt(
+                card.getAttribute('data-artwork-id') ?? '',
+                10
+              )
+              if (Number.isFinite(parsedId)) {
+                anchorArtId = parsedId
+                break
+              }
+            }
+          }
+        }
+        latestProgressRef.current = {
+          page: nextPage,
+          artworkId: anchorArtId,
+          scrollY: window.scrollY,
+          updatedAt: Date.now(),
+        }
+        if (saveTimerRef.current != null) {
+          window.clearTimeout(saveTimerRef.current)
+        }
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null
+          if (latestProgressRef.current) {
+            onProgressRef.current(latestProgressRef.current)
+          }
+        }, 250)
+      }
     }
-    updateScrollbar()
+    updateScrollState()
     let rafId = 0
     const schedule = () => {
       if (rafId) return
       rafId = window.requestAnimationFrame(() => {
         rafId = 0
-        updateScrollbar()
+        updateScrollState()
       })
     }
     const ro = new ResizeObserver(schedule)
     if (containerRef.current) ro.observe(containerRef.current)
     ro.observe(document.documentElement)
+    const cancelScrollLock = () => {
+      scrollLockRef.current = null
+    }
     window.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule, { passive: true })
+    window.addEventListener('wheel', cancelScrollLock, { passive: true })
+    window.addEventListener('touchstart', cancelScrollLock, { passive: true })
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId)
       ro.disconnect()
       window.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', schedule)
+      window.removeEventListener('wheel', cancelScrollLock)
+      window.removeEventListener('touchstart', cancelScrollLock)
     }
-  }, [props.artworks.length, props.layout, props.density, containerWidth])
+  }, [
+    props.isLoading,
+    props.total,
+    props.pagesByNumber,
+    props.progressKey,
+    props.restoreTarget,
+    totalPages,
+    slotLayout.tops,
+    slotLayout.heights,
+    estimatedPageHeight,
+  ])
 
-  // Prefetch the next page once the user has scrolled past 2/3 of the loaded grid.
-  useEffect(() => {
-    if (!hasNextPage || isFetchingNextPage || !onLoadMore) {
-      return
-    }
-    const checkAndLoad = () => {
-      const el = containerRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      if (rect.height <= 0) return
-      const visibleBottomInGrid = window.innerHeight - rect.top
-      if (visibleBottomInGrid >= rect.height * (2 / 3)) {
-        onLoadMore()
-      }
-    }
-    checkAndLoad()
-    let ticking = false
-    const onScroll = () => {
-      if (ticking) return
-      ticking = true
-      window.requestAnimationFrame(() => {
-        ticking = false
-        checkAndLoad()
-      })
-    }
-    window.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', onScroll, { passive: true })
-    return () => {
-      window.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', onScroll)
-    }
-  }, [hasNextPage, isFetchingNextPage, onLoadMore, props.artworks.length])
+  const handleJumpToPage = (targetPage: number) => {
+    const clamped = Math.min(Math.max(1, targetPage), totalPages)
+    const windowPages: number[] = []
+    if (clamped > 1) windowPages.push(clamped - 1)
+    windowPages.push(clamped)
+    if (clamped < totalPages) windowPages.push(clamped + 1)
+    onEnsurePagesRef.current(windowPages)
 
-  const masonryLayout = useMemo(() => {
-    if (props.layout === 'justified') return null
-    return computeBentoMasonryLayout(
-      props.artworks,
-      containerWidth,
-      props.density,
-      props.layout
+    const el = containerRef.current
+    const maxScroll = Math.max(
+      0,
+      document.documentElement.scrollHeight - window.innerHeight
     )
-  }, [props.artworks, containerWidth, props.density, props.layout])
-
-  const justifiedLayout = useMemo(() => {
-    if (props.layout !== 'justified') return null
-    return computeJustifiedRows(props.artworks, containerWidth, props.density)
-  }, [props.artworks, containerWidth, props.density, props.layout])
+    let top = 0
+    if (clamped > 1 && el) {
+      const gridTop = el.getBoundingClientRect().top + window.scrollY
+      const slotTop = slotLayout.tops[clamped - 1] ?? 0
+      top = Math.min(maxScroll, Math.max(0, gridTop + slotTop - 88))
+    }
+    const distance = Math.abs(top - window.scrollY)
+    const lockMs = Math.min(2500, Math.max(900, Math.round(distance / 8)))
+    scrollLockRef.current = {
+      page: clamped,
+      targetTop: top,
+      until: Date.now() + lockMs,
+    }
+    setVisiblePage(clamped)
+    setCurrentPage(clamped)
+    onActivePageChangeRef.current(clamped)
+    window.scrollTo({ top, behavior: 'smooth' })
+    if (props.progressKey) {
+      const progress: GalleryReadingProgress = {
+        page: clamped,
+        artworkId: props.pagesByNumber[clamped]?.items[0]?.id,
+        scrollY: top,
+        updatedAt: Date.now(),
+      }
+      latestProgressRef.current = progress
+      onProgressRef.current(progress)
+    }
+  }
 
   const renderCard = (
     art: GalleryArtwork,
@@ -316,6 +705,7 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
       (item) => props.selectedIds.has(item.id) && props.canManageArtwork(item)
     )
     const showCheckIndicator = props.batchMode || isSelected
+    const gridThumbUrl = `${art.thumb_url}${art.thumb_url.includes('?') ? '&' : '?'}s=grid`
 
     return (
       <ContextMenu
@@ -424,9 +814,12 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
           }
         >
           <img
-            src={art.thumb_url}
+            src={gridThumbUrl}
+            srcSet={`${gridThumbUrl} 360w, ${art.thumb_url} 720w`}
+            sizes={`${Math.max(1, Math.round(width))}px`}
             alt={art.title}
             loading='lazy'
+            decoding='async'
             className={cn(
               'pointer-events-none block size-full object-cover transition-transform duration-300',
               isBlurred
@@ -692,37 +1085,67 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
         }
       />
     )
-  } else if (props.layout === 'justified' && justifiedLayout) {
+  } else if (props.total > 0) {
+    const renderStart = Math.max(1, visiblePage - 2)
+    const renderEnd = Math.min(totalPages, visiblePage + 2)
     bodyContent = (
-      <div
-        className='flex w-full flex-col'
-        style={{ gap: justifiedLayout.gap }}
-      >
-        {justifiedLayout.rows.map((row) => (
-          <div
-            key={row.items[0]?.item.id ?? 'empty'}
-            className='flex w-full'
-            style={{ gap: justifiedLayout.gap }}
-          >
-            {row.items.map((entry) =>
-              renderCard(entry.item, entry.width, entry.height)
-            )}
-          </div>
-        ))}
-      </div>
-    )
-  } else if (masonryLayout) {
-    bodyContent = (
-      <div
-        className='relative w-full'
-        style={{ height: masonryLayout.containerHeight }}
-      >
-        {masonryLayout.placed.map((entry) =>
-          renderCard(entry.item, entry.width, entry.height, {
-            left: entry.left,
-            top: entry.top,
-          })
-        )}
+      <div className='flex w-full flex-col' style={{ gap: sectionGap }}>
+        {Array.from({ length: totalPages }, (_, index) => {
+          const pageNum = index + 1
+          const slotHeight = slotLayout.heights[index] ?? estimatedPageHeight
+          const inRenderWindow = pageNum >= renderStart && pageNum <= renderEnd
+          const seg = inRenderWindow ? pageLayoutCache.get(pageNum) : undefined
+
+          const justified = seg?.justified
+          if (justified) {
+            return (
+              <div
+                key={pageNum}
+                data-gallery-page={pageNum}
+                className='flex w-full flex-col'
+                style={{ gap: justified.gap }}
+              >
+                {justified.rows.map((row) => (
+                  <div
+                    key={row.items[0]?.item.id ?? 'empty'}
+                    className='flex w-full'
+                    style={{ gap: justified.gap }}
+                  >
+                    {row.items.map((entry) =>
+                      renderCard(entry.item, entry.width, entry.height)
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          }
+          if (seg?.masonry) {
+            return (
+              <div
+                key={pageNum}
+                data-gallery-page={pageNum}
+                className='relative w-full'
+                style={{ height: seg.masonry.containerHeight }}
+              >
+                {seg.masonry.placed.map((entry) =>
+                  renderCard(entry.item, entry.width, entry.height, {
+                    left: entry.left,
+                    top: entry.top,
+                  })
+                )}
+              </div>
+            )
+          }
+          return (
+            <div
+              key={pageNum}
+              data-gallery-page={pageNum}
+              aria-hidden='true'
+              className='w-full bg-[var(--gal-field)]'
+              style={{ height: slotHeight, ...skeletonMask }}
+            />
+          )
+        })}
       </div>
     )
   }
@@ -915,7 +1338,7 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
             {bodyContent}
           </div>
 
-          {props.isFetchingNextPage ? (
+          {props.isFetchingPages ? (
             <div
               role='status'
               aria-live='polite'
@@ -928,8 +1351,8 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
 
           {!props.isLoading &&
           !props.isError &&
-          !props.hasNextPage &&
-          props.artworks.length > 0 ? (
+          props.total > 0 &&
+          Boolean(props.pagesByNumber[totalPages]) ? (
             <div className='py-8 text-center font-mono text-[11px] text-[var(--gal-muted)]'>
               {t('All {{count}} artworks loaded', {
                 count: formatNumber(props.total || props.artworks.length, locale),
@@ -938,105 +1361,80 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
           ) : null}
         </div>
 
-        <div className='ml-2 hidden w-8 shrink-0 flex-col items-center md:sticky md:top-[84px] md:flex md:h-[calc(100svh-108px)]'>
-          {scrollbarBox.visible ? (
-            <>
-              <div
-                ref={trackRef}
-                aria-hidden='true'
-                className='gal-side-scrollbar min-h-0 w-2.5 flex-1 cursor-pointer'
-                onPointerDown={(event) => {
-                  if (event.target === thumbRef.current) return
-                  const track = trackRef.current
-                  if (!track) return
-                  const rect = track.getBoundingClientRect()
-                  const maxScroll = Math.max(
-                    0,
-                    document.documentElement.scrollHeight - window.innerHeight
-                  )
-                  const clickRatio = Math.min(
-                    1,
-                    Math.max(
-                      0,
-                      (event.clientY - rect.top) / Math.max(1, rect.height)
-                    )
-                  )
-                  window.scrollTo({ top: clickRatio * maxScroll })
-                }}
-              >
-                <div
-                  ref={thumbRef}
-                  className='gal-side-scrollbar-thumb w-full cursor-grab rounded-full active:cursor-grabbing'
-                  style={{
-                    height: scrollbarBox.thumbHeight,
-                    transform: `translate3d(0, ${scrollbarBox.thumbTop}px, 0)`,
-                  }}
-                  onPointerDown={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    const track = trackRef.current
-                    if (!track) return
-                    const trackH = track.getBoundingClientRect().height
-                    const maxThumbTop = Math.max(
-                      1,
-                      trackH - scrollbarBox.thumbHeight
-                    )
-                    const maxScroll = Math.max(
-                      0,
-                      document.documentElement.scrollHeight - window.innerHeight
-                    )
-                    dragStateRef.current = {
-                      startY: event.clientY,
-                      startScrollY: window.scrollY,
-                      maxScroll,
-                      maxThumbTop,
-                    }
-                    event.currentTarget.setPointerCapture(event.pointerId)
-                  }}
-                  onPointerMove={(event) => {
-                    const drag = dragStateRef.current
-                    if (!drag) return
-                    const dy = event.clientY - drag.startY
-                    const nextScrollY = Math.min(
-                      drag.maxScroll,
-                      Math.max(
-                        0,
-                        drag.startScrollY +
-                          (dy / drag.maxThumbTop) * drag.maxScroll
-                      )
-                    )
-                    window.scrollTo({ top: nextScrollY })
-                  }}
-                  onPointerUp={(event) => {
-                    if (!dragStateRef.current) return
-                    dragStateRef.current = null
-                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                      event.currentTarget.releasePointerCapture(event.pointerId)
-                    }
-                  }}
-                  onPointerCancel={() => {
-                    dragStateRef.current = null
-                  }}
-                />
-              </div>
-              {scrollbarBox.showBackToTop ? (
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='icon'
-                  aria-label={t('Back to top')}
-                  title={t('Back to top')}
-                  className='mt-2.5 size-8 shrink-0 rounded-full border border-[var(--gal-line-strong)] bg-[var(--gal-pop)]/90 text-[var(--gal-ink-2)] shadow-sm backdrop-blur-md transition-[background-color,color] duration-150 hover:bg-[var(--gal-hover)] hover:text-[var(--gal-ink)]'
-                  onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                >
-                  <ArrowUp className='size-4' aria-hidden='true' />
-                </Button>
-              ) : (
-                <div className='mt-2.5 size-8 shrink-0' aria-hidden='true' />
-              )}
-            </>
-          ) : null}
-        </div>
+        <GallerySideTools
+          visible={!props.isLoading && !props.isError && props.total > 0}
+          scrollbarVisible={scrollbarBox.visible}
+          thumbHeight={scrollbarBox.thumbHeight}
+          thumbTop={scrollbarBox.thumbTop}
+          canScrollTop={scrollbarBox.canScrollTop || currentPage > 1}
+          currentPage={currentPage}
+          totalPages={totalPages}
+          isJumping={props.isFetchingPages}
+          trackRef={trackRef}
+          thumbRef={thumbRef}
+          onTrackPointerDown={(event) => {
+            if (event.target === thumbRef.current) return
+            const track = trackRef.current
+            if (!track) return
+            const rect = track.getBoundingClientRect()
+            const maxScroll = Math.max(
+              0,
+              document.documentElement.scrollHeight - window.innerHeight
+            )
+            const clickRatio = Math.min(
+              1,
+              Math.max(
+                0,
+                (event.clientY - rect.top) / Math.max(1, rect.height)
+              )
+            )
+            window.scrollTo({ top: clickRatio * maxScroll })
+          }}
+          onThumbPointerDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            const track = trackRef.current
+            if (!track) return
+            const trackH = track.getBoundingClientRect().height
+            const maxThumbTop = Math.max(1, trackH - scrollbarBox.thumbHeight)
+            const maxScroll = Math.max(
+              0,
+              document.documentElement.scrollHeight - window.innerHeight
+            )
+            dragStateRef.current = {
+              startY: event.clientY,
+              startScrollY: window.scrollY,
+              maxScroll,
+              maxThumbTop,
+            }
+            event.currentTarget.setPointerCapture(event.pointerId)
+          }}
+          onThumbPointerMove={(event) => {
+            const drag = dragStateRef.current
+            if (!drag) return
+            const dy = event.clientY - drag.startY
+            const nextScrollY = Math.min(
+              drag.maxScroll,
+              Math.max(
+                0,
+                drag.startScrollY + (dy / drag.maxThumbTop) * drag.maxScroll
+              )
+            )
+            window.scrollTo({ top: nextScrollY })
+          }}
+          onThumbPointerUp={(event) => {
+            if (!dragStateRef.current) return
+            dragStateRef.current = null
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId)
+            }
+          }}
+          onThumbPointerCancel={() => {
+            dragStateRef.current = null
+          }}
+          onBackToTop={() => handleJumpToPage(1)}
+          onJumpToPage={handleJumpToPage}
+        />
       </div>
     </div>
   )

@@ -383,6 +383,7 @@ func migrateDB() error {
 		&GalleryArtwork{},
 		&GalleryFavorite{},
 		&GalleryQuotaLock{},
+		&GalleryDiscordSyncState{},
 	)
 	if err != nil {
 		return err
