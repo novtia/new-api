@@ -404,6 +404,7 @@ func migrateDB() error {
 		&PublicKeyClaim{},
 		&GalleryUser{},
 		&GallerySession{},
+		&GalleryExtensionToken{},
 		&GalleryCollection{},
 		&GalleryArtwork{},
 		&GalleryFavorite{},

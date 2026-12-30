@@ -864,7 +864,7 @@ func DeleteGalleryCollection(c *gin.Context) {
 
 type uploadResultItem struct {
 	Filename  string             `json:"filename"`
-	Status    string             `json:"status"` // created | dup | quota_exceeded | invalid_file | error
+	Status    string             `json:"status"` // created | dup | skipped | quota_exceeded | invalid_file | error
 	Message   string             `json:"message,omitempty"`
 	Artwork   *GalleryArtworkDTO `json:"artwork,omitempty"`
 	GalleryID *int               `json:"gallery_id,omitempty"`
@@ -923,6 +923,7 @@ type saveArtworkParams struct {
 	Visibility        string
 	ForceR18          bool
 	RequireMetadata   bool
+	RequireNovelAI    bool
 	StripMetadata     bool
 	Dedup             bool
 	DedupPublic       bool
@@ -972,7 +973,13 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 
 	rawBytes := p.Data
 	meta := gallery.ParsedMetadata{}
-	if p.StripMetadata {
+	if p.RequireNovelAI {
+		parsed, ok := gallery.ParseStrictNovelAIMetadata(rawBytes, displayName)
+		if !ok {
+			return uploadResultItem{Filename: displayName, Status: "skipped", Message: "Not a NovelAI metadata image"}
+		}
+		meta = parsed
+	} else if p.StripMetadata {
 		rawBytes = gallery.StripPNGMetadata(rawBytes)
 		meta.AutoR18Hint = gallery.DetectR18Hint("", displayName)
 	} else {
@@ -1001,7 +1008,8 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 
 	storedExt := validated.Ext
 	storedMime := validated.MimeType
-	if !p.StripMetadata && meta.HasMetadata {
+	shouldStrip := p.StripMetadata && !p.RequireNovelAI
+	if !shouldStrip && meta.HasMetadata {
 		switch validated.Ext {
 		case "webp":
 			if !gallery.HasStandardNovelAIWebPExif(rawBytes) {

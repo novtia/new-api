@@ -16,13 +16,15 @@ const (
 )
 
 var (
-	ErrGalleryNotFound           = errors.New("gallery not found")
-	ErrGalleryArtworkNotFound    = errors.New("artwork not found")
-	ErrGalleryForbidden          = errors.New("gallery access denied")
-	ErrGalleryUserBanned         = errors.New("gallery user banned")
-	ErrGalleryPrivateQuotaExceed = errors.New("private storage quota exceeded")
-	ErrGalleryPublicQuotaExceed  = errors.New("public storage space exhausted")
-	ErrGalleryDiskFull           = errors.New("storage disk free space exhausted")
+	ErrGalleryNotFound               = errors.New("gallery not found")
+	ErrGalleryArtworkNotFound        = errors.New("artwork not found")
+	ErrGalleryForbidden              = errors.New("gallery access denied")
+	ErrGalleryUserBanned             = errors.New("gallery user banned")
+	ErrGalleryPrivateQuotaExceed     = errors.New("private storage quota exceeded")
+	ErrGalleryPublicQuotaExceed      = errors.New("public storage space exhausted")
+	ErrGalleryDiskFull               = errors.New("storage disk free space exhausted")
+	ErrGalleryExtensionTokenLimit    = errors.New("maximum active extension tokens reached")
+	ErrGalleryExtensionTokenNotFound = errors.New("extension token not found")
 )
 
 // GalleryUser represents a Discord community member authenticated specifically
@@ -49,6 +51,26 @@ type GallerySession struct {
 	LastSeenAt    int64  `json:"last_seen_at" gorm:"type:bigint;not null"`
 	ExpiresAt     int64  `json:"expires_at" gorm:"type:bigint;not null;index"`
 	RevokedAt     int64  `json:"revoked_at" gorm:"type:bigint;not null"`
+}
+
+// GalleryExtensionToken stores SHA-256 hashes of scoped mgext_ Bearer tokens
+// used by the browser extension to check duplicates and upload NovelAI artworks.
+type GalleryExtensionToken struct {
+	Id            int    `json:"id" gorm:"primaryKey"`
+	GalleryUserId int    `json:"gallery_user_id" gorm:"not null;index:idx_gallery_ext_tokens_user_active,priority:1"`
+	Name          string `json:"name" gorm:"type:varchar(64);not null"`
+	TokenPrefix   string `json:"token_prefix" gorm:"type:varchar(16);not null"`
+	TokenHash     string `json:"-" gorm:"type:char(64);uniqueIndex;not null"`
+	CreatedAt     int64  `json:"created_at" gorm:"type:bigint;not null"`
+	LastUsedAt    int64  `json:"last_used_at" gorm:"type:bigint;not null"`
+	ExpiresAt     int64  `json:"expires_at" gorm:"type:bigint;not null;index:idx_gallery_ext_tokens_user_active,priority:3;index"`
+	RevokedAt     int64  `json:"revoked_at" gorm:"type:bigint;not null;index:idx_gallery_ext_tokens_user_active,priority:2"`
+}
+
+type GalleryArtworkHashMatch struct {
+	Sha256     string `json:"sha256"`
+	ArtworkID  int    `json:"artwork_id"`
+	Visibility string `json:"visibility"`
 }
 
 type GalleryCharacter struct {
@@ -514,6 +536,165 @@ func RevokeGallerySession(db *gorm.DB, tokenHash string, now int64) error {
 	return db.Model(&GallerySession{}).
 		Where("token_hash = ? AND revoked_at = 0", tokenHash).
 		Update("revoked_at", now).Error
+}
+
+func CreateGalleryExtensionToken(db *gorm.DB, userID int, name, prefix, tokenHash string, ttlSeconds int64, maxActive int) (*GalleryExtensionToken, error) {
+	if db == nil || userID <= 0 || tokenHash == "" {
+		return nil, errors.New("invalid extension token parameters")
+	}
+	now := common.GetTimestamp()
+	var created *GalleryExtensionToken
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var user GalleryUser
+		if err := lockForUpdate(tx).Where("id = ?", userID).Take(&user).Error; err != nil {
+			return err
+		}
+		if user.Banned {
+			return ErrGalleryUserBanned
+		}
+		bannedInClaims, err := IsDiscordBannedInClaims(tx, user.DiscordId)
+		if err != nil {
+			return err
+		}
+		if bannedInClaims {
+			return ErrGalleryUserBanned
+		}
+		var activeCount int64
+		if err := tx.Model(&GalleryExtensionToken{}).
+			Where("gallery_user_id = ? AND revoked_at = 0 AND expires_at > ?", userID, now).
+			Count(&activeCount).Error; err != nil {
+			return err
+		}
+		if maxActive > 0 && activeCount >= int64(maxActive) {
+			return ErrGalleryExtensionTokenLimit
+		}
+		tok := &GalleryExtensionToken{
+			GalleryUserId: userID,
+			Name:          name,
+			TokenPrefix:   prefix,
+			TokenHash:     tokenHash,
+			CreatedAt:     now,
+			LastUsedAt:    0,
+			ExpiresAt:     now + ttlSeconds,
+			RevokedAt:     0,
+		}
+		if err := tx.Create(tok).Error; err != nil {
+			return err
+		}
+		created = tok
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+func ListActiveGalleryExtensionTokens(db *gorm.DB, userID int, now int64) ([]GalleryExtensionToken, error) {
+	if userID <= 0 {
+		return []GalleryExtensionToken{}, nil
+	}
+	var tokens []GalleryExtensionToken
+	err := db.Select("id", "gallery_user_id", "name", "token_prefix", "created_at", "last_used_at", "expires_at", "revoked_at").
+		Where("gallery_user_id = ? AND revoked_at = 0 AND expires_at > ?", userID, now).
+		Order("id desc").
+		Find(&tokens).Error
+	if err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+func GetActiveGalleryExtensionTokenWithUser(db *gorm.DB, tokenHash string, now int64) (*GalleryExtensionToken, *GalleryUser, error) {
+	if tokenHash == "" {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	var tok GalleryExtensionToken
+	if err := db.Where("token_hash = ? AND revoked_at = 0 AND expires_at > ?", tokenHash, now).Take(&tok).Error; err != nil {
+		return nil, nil, err
+	}
+	var user GalleryUser
+	if err := db.Where("id = ?", tok.GalleryUserId).Take(&user).Error; err != nil {
+		return nil, nil, err
+	}
+	if user.Banned {
+		return nil, nil, ErrGalleryUserBanned
+	}
+	bannedInClaims, err := IsDiscordBannedInClaims(db, user.DiscordId)
+	if err != nil {
+		return nil, nil, err
+	}
+	if bannedInClaims {
+		return nil, nil, ErrGalleryUserBanned
+	}
+	if now-tok.LastUsedAt >= 600 {
+		_ = db.Model(&GalleryExtensionToken{}).Where("id = ?", tok.Id).Update("last_used_at", now).Error
+		tok.LastUsedAt = now
+	}
+	return &tok, &user, nil
+}
+
+func RevokeGalleryExtensionTokenByID(db *gorm.DB, id, userID int, now int64) error {
+	if id <= 0 || userID <= 0 {
+		return ErrGalleryExtensionTokenNotFound
+	}
+	res := db.Model(&GalleryExtensionToken{}).
+		Where("id = ? AND gallery_user_id = ? AND revoked_at = 0", id, userID).
+		Update("revoked_at", now)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrGalleryExtensionTokenNotFound
+	}
+	return nil
+}
+
+func RevokeAllGalleryExtensionTokens(db *gorm.DB, userID int, now int64) (int64, error) {
+	if userID <= 0 {
+		return 0, nil
+	}
+	res := db.Model(&GalleryExtensionToken{}).
+		Where("gallery_user_id = ? AND revoked_at = 0", userID).
+		Update("revoked_at", now)
+	return res.RowsAffected, res.Error
+}
+
+func ExistingGalleryArtworkMatches(db *gorm.DB, ownerID int, hashes []string, scope string) ([]GalleryArtworkHashMatch, error) {
+	if len(hashes) == 0 {
+		return []GalleryArtworkHashMatch{}, nil
+	}
+	var rows []struct {
+		Id                  int    `gorm:"column:id"`
+		Sha256              string `gorm:"column:sha256"`
+		EffectiveVisibility string `gorm:"column:effective_visibility"`
+	}
+	q := db.Model(&GalleryArtwork{}).Select("id", "sha256", "effective_visibility")
+	if scope == GalleryVisibilityPublic {
+		q = q.Where("effective_visibility = ? AND sha256 IN ?", GalleryVisibilityPublic, hashes)
+	} else {
+		if ownerID <= 0 {
+			return []GalleryArtworkHashMatch{}, nil
+		}
+		q = q.Where("owner_id = ? AND sha256 IN ?", ownerID, hashes)
+	}
+	if err := q.Order("id desc").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(rows))
+	out := make([]GalleryArtworkHashMatch, 0, len(rows))
+	for _, r := range rows {
+		if seen[r.Sha256] {
+			continue
+		}
+		seen[r.Sha256] = true
+		out = append(out, GalleryArtworkHashMatch{
+			Sha256:     r.Sha256,
+			ArtworkID:  r.Id,
+			Visibility: r.EffectiveVisibility,
+		})
+	}
+	return out, nil
 }
 
 func GalleryAuthorsByIDs(db *gorm.DB, userIDs []int) (map[int]GalleryAuthorSummary, error) {

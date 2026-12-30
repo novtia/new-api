@@ -1,0 +1,11 @@
+{
+  "name": "moyan-gallery-extension",
+  "version": "1.1.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.ts",
+    "test": "bun test",
+    "typecheck": "bun check"
+  }
+}

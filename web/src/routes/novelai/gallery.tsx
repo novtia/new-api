@@ -18,9 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { createFileRoute } from '@tanstack/react-router'
+import { z } from 'zod'
 
 import { GalleryPage } from '@/features/gallery'
 
+const gallerySearchSchema = z.object({
+  tab: z.enum(['extension']).optional(),
+})
+
 export const Route = createFileRoute('/novelai/gallery')({
+  validateSearch: gallerySearchSchema,
   component: GalleryPage,
 })

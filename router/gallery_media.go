@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/gallery"
 	"github.com/gin-gonic/gin"
@@ -27,6 +28,10 @@ func SetGalleryMediaRouter(router *gin.Engine) {
 	media.GET("/:id/file", serveGalleryMedia("file"))
 	media.HEAD("/:id/file", serveGalleryMedia("file"))
 	media.OPTIONS("/:id/file", handleGalleryMediaDragPreflight)
+
+	// Extension package downloads sit outside the API gzip group so zip/xpi
+	// binaries keep exact Content-Length and avoid double compression.
+	router.GET("/api/gallery/extension/download", controller.GalleryUserAuth(), middleware.DisableCache(), controller.DownloadGalleryExtension)
 }
 
 func setDragCORSHeaders(c *gin.Context) {

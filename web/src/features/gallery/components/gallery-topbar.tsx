@@ -285,6 +285,7 @@ export function GallerySearchBox(props: GallerySearchBoxProps) {
 interface GalleryTopbarProps extends GallerySearchBoxProps {
   authUser: GalleryAuthUser | null
   signingIn?: boolean
+  hideSearch?: boolean
   onOpenUpload: () => void
   onSignIn: () => void
   onSignOut: () => void
@@ -302,20 +303,22 @@ export function GalleryTopbar(props: GalleryTopbarProps) {
       <div className='hidden md:block' aria-hidden='true' />
 
       <div className='relative w-full min-w-0 max-sm:order-2 max-sm:col-span-2'>
-        <GallerySearchBox
-          search={props.search}
-          filterModels={props.filterModels}
-          filterRatios={props.filterRatios}
-          filterMeta={props.filterMeta}
-          filterArtists={props.filterArtists}
-          availableArtists={props.availableArtists}
-          onSearchChange={props.onSearchChange}
-          onToggleModel={props.onToggleModel}
-          onToggleRatio={props.onToggleRatio}
-          onToggleMeta={props.onToggleMeta}
-          onToggleArtist={props.onToggleArtist}
-          onResetFilters={props.onResetFilters}
-        />
+        {!props.hideSearch ? (
+          <GallerySearchBox
+            search={props.search}
+            filterModels={props.filterModels}
+            filterRatios={props.filterRatios}
+            filterMeta={props.filterMeta}
+            filterArtists={props.filterArtists}
+            availableArtists={props.availableArtists}
+            onSearchChange={props.onSearchChange}
+            onToggleModel={props.onToggleModel}
+            onToggleRatio={props.onToggleRatio}
+            onToggleMeta={props.onToggleMeta}
+            onToggleArtist={props.onToggleArtist}
+            onResetFilters={props.onResetFilters}
+          />
+        ) : null}
       </div>
 
       <div className='flex items-center justify-end gap-2 max-sm:col-span-2'>

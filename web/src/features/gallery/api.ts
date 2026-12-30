@@ -29,6 +29,9 @@ import type {
   GalleryAuthMeResponse,
   GalleryCollection,
   GalleryCollectionsResponse,
+  GalleryExtensionCreateTokenResponse,
+  GalleryExtensionMeta,
+  GalleryExtensionTokensResponse,
   GalleryQueryParams,
   GalleryQuota,
   GalleryUploadResultItem,
@@ -54,6 +57,8 @@ export const galleryQueryKeys = {
   artists: () => [...galleryQueryKeys.all, 'artists'] as const,
   artworks: (params: GalleryQueryParams) =>
     [...galleryQueryKeys.all, 'artworks', params] as const,
+  extensionMeta: () => [...galleryQueryKeys.all, 'extension-meta'] as const,
+  extensionTokens: () => [...galleryQueryKeys.all, 'extension-tokens'] as const,
 }
 
 export async function fetchGalleryAuthMe(): Promise<GalleryAuthMeResponse> {
@@ -317,4 +322,48 @@ export async function toggleGalleryArtworkFavorite(
   )
   const payload = requireServerSuccess(res.data)
   return payload.data as { liked: boolean; likes_count: number }
+}
+
+export async function fetchGalleryExtensionMeta(): Promise<GalleryExtensionMeta> {
+  const res = await api.get('/api/gallery/extension/meta', galleryReqConfig)
+  const payload = requireServerSuccess(res.data)
+  return payload.data as GalleryExtensionMeta
+}
+
+export async function fetchGalleryExtensionTokens(): Promise<GalleryExtensionTokensResponse> {
+  const res = await api.get('/api/gallery/extension/tokens', galleryReqConfig)
+  const payload = requireServerSuccess(res.data)
+  return payload.data as GalleryExtensionTokensResponse
+}
+
+export async function createGalleryExtensionToken(
+  name: string
+): Promise<GalleryExtensionCreateTokenResponse> {
+  const res = await api.post(
+    '/api/gallery/extension/tokens',
+    { name },
+    galleryReqConfig
+  )
+  const payload = requireServerSuccess(res.data)
+  return payload.data as GalleryExtensionCreateTokenResponse
+}
+
+export async function revokeGalleryExtensionToken(id: number): Promise<void> {
+  const res = await api.delete(
+    `/api/gallery/extension/tokens/${id}`,
+    galleryReqConfig
+  )
+  requireServerSuccess(res.data)
+}
+
+export async function revokeAllGalleryExtensionTokens(): Promise<{
+  revoked: number
+}> {
+  const res = await api.post(
+    '/api/gallery/extension/tokens/revoke-all',
+    {},
+    galleryReqConfig
+  )
+  const payload = requireServerSuccess(res.data)
+  return payload.data as { revoked: number }
 }

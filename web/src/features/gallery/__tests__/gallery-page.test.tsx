@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1400,5 +1400,205 @@ describe('GalleryPage', () => {
         window.localStorage.getItem('moyan_gallery_blocked_tags_v1:7') ?? '[]'
       )
     ).toEqual(['NSFW', 'furry', 'blood'])
+  })
+
+  it('switches to Browser extension view without fetching artworks, hides search, and skips Ctrl+A selection', async () => {
+    const user = userEvent.setup()
+    const requestedUrls: string[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      requestedUrls.push(url)
+      if (url === '/api/gallery/auth/me') {
+        return {
+          data: {
+            success: true,
+            data: {
+              user: {
+                id: 7,
+                discord_id: '123456',
+                username: 'moyan',
+                display_name: 'Moyan',
+                avatar_url: '',
+                is_admin: false,
+              },
+              discord_available: true,
+              turnstile_enabled: false,
+              turnstile_site_key: '',
+            },
+          },
+        }
+      }
+      if (url === '/api/gallery/quota') {
+        return { data: { success: true, data: mockQuota } }
+      }
+      if (url === '/api/gallery/collections') {
+        return {
+          data: {
+            success: true,
+            data: { items: [], counts: { all: 2, fav: 0, recent: 1 } },
+          },
+        }
+      }
+      if (url === '/api/gallery/artists') {
+        return { data: { success: true, data: [] } }
+      }
+      if (url === '/api/gallery/extension/meta') {
+        return { data: { success: true, data: { available: false, targets: {} } } }
+      }
+      if (url === '/api/gallery/extension/tokens') {
+        return { data: { success: true, data: { items: [], max_active: 5 } } }
+      }
+      return {
+        data: {
+          success: true,
+          data: { items: mockArtworks, total: mockArtworks.length, page: 1, page_size: 60 },
+        },
+      }
+    })
+
+    render(
+      <ThemeProvider>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <GalleryPage />
+        </QueryClientProvider>
+      </ThemeProvider>
+    )
+
+    await screen.findByLabelText(/Moonlit Conservatory/i)
+    requestedUrls.length = 0
+
+    await user.click(screen.getByRole('button', { name: 'Browser extension' }))
+    expect(
+      await screen.findByText('Extension packages are not published yet')
+    ).toBeInTheDocument()
+    expect(
+      requestedUrls.some((u) => u.includes('scope=extension'))
+    ).toBe(false)
+    expect(screen.queryByRole('search')).not.toBeInTheDocument()
+    expect(window.location.search).toContain('tab=extension')
+
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true })
+    expect(screen.queryByText(/selected/i)).not.toBeInTheDocument()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('requires 200ms pointer stillness before showing hover inspector and treats window scroll as movement', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/gallery/auth/me') {
+        return {
+          data: {
+            success: true,
+            data: {
+              user: {
+                id: 7,
+                discord_id: '123456',
+                username: 'moyan',
+                display_name: 'Moyan',
+                avatar_url: '',
+                is_admin: false,
+              },
+              discord_available: true,
+              turnstile_enabled: false,
+              turnstile_site_key: '',
+            },
+          },
+        }
+      }
+      if (url === '/api/gallery/quota') {
+        return { data: { success: true, data: mockQuota } }
+      }
+      if (url === '/api/gallery/collections') {
+        return {
+          data: {
+            success: true,
+            data: { items: [], counts: { all: 2, fav: 0, recent: 1 } },
+          },
+        }
+      }
+      if (url === '/api/gallery/artists') {
+        return { data: { success: true, data: [] } }
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            items: mockArtworks,
+            total: mockArtworks.length,
+            page: 1,
+            page_size: 60,
+          },
+        },
+      }
+    })
+
+    render(
+      <ThemeProvider>
+        <QueryClientProvider
+          client={
+            new QueryClient({ defaultOptions: { queries: { retry: false } } })
+          }
+        >
+          <GalleryPage />
+        </QueryClientProvider>
+      </ThemeProvider>
+    )
+
+    const card = await screen.findByLabelText(/Moonlit Conservatory/i)
+    const originalElementsFromPoint = document.elementsFromPoint
+    document.elementsFromPoint = vi.fn(() => [card])
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.pointerMove(window, {
+        clientX: 100,
+        clientY: 120,
+        pointerType: 'mouse',
+      })
+      fireEvent.pointerEnter(card, {
+        clientX: 100,
+        clientY: 120,
+        pointerType: 'mouse',
+      })
+
+      act(() => {
+        vi.advanceTimersByTime(199)
+      })
+      expect(screen.queryByLabelText('Image metadata')).not.toBeInTheDocument()
+
+      // Moving the pointer resets the 200ms stillness countdown.
+      fireEvent.pointerMove(window, {
+        clientX: 112,
+        clientY: 124,
+        pointerType: 'mouse',
+      })
+      act(() => {
+        vi.advanceTimersByTime(150)
+      })
+      expect(screen.queryByLabelText('Image metadata')).not.toBeInTheDocument()
+
+      // Window scrolling also counts as movement and resets the countdown.
+      fireEvent.scroll(window)
+      act(() => {
+        vi.advanceTimersByTime(150)
+      })
+      expect(screen.queryByLabelText('Image metadata')).not.toBeInTheDocument()
+
+      // Remaining completely still for 200ms opens the inspector.
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+      const inspector = screen.getByLabelText('Image metadata')
+      expect(inspector).toBeInTheDocument()
+
+      // Scrolling inside the popup itself keeps it open.
+      fireEvent.scroll(inspector)
+      expect(screen.getByLabelText('Image metadata')).toBeInTheDocument()
+
+      // Scrolling the window hides the unpinned popup immediately.
+      fireEvent.scroll(window)
+      expect(screen.queryByLabelText('Image metadata')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+      document.elementsFromPoint = originalElementsFromPoint
+    }
   })
 })

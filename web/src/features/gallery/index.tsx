@@ -59,6 +59,7 @@ import { ArtworkLightbox } from './components/artwork-lightbox'
 import { BatchActionBar } from './components/batch-action-bar'
 import { BlockedTagsDialog } from './components/blocked-tags-dialog'
 import { CommunityLoginWall } from './components/community-login-wall'
+import { ExtensionPanel } from './components/extension-panel'
 import { GalleryAuthDialog } from './components/gallery-auth-dialog'
 import { GalleryCanvas } from './components/gallery-canvas'
 import {
@@ -105,6 +106,8 @@ import type {
   PendingUploadItem,
 } from './types'
 
+const HOVER_DWELL_MS = 200
+
 function loadBlurR18Preference(): boolean {
   if (typeof window === 'undefined') return true
   try {
@@ -124,6 +127,17 @@ function readImageDimensions(url: string): Promise<{ width: number; height: numb
     img.addEventListener('error', () => resolve({ width: 0, height: 0 }))
     img.src = url
   })
+}
+
+function loadInitialGalleryScope(): string {
+  if (typeof window === 'undefined') return 'all'
+  try {
+    return new URLSearchParams(window.location.search).get('tab') === 'extension'
+      ? 'extension'
+      : 'all'
+  } catch {
+    return 'all'
+  }
 }
 
 export function GalleryPage() {
@@ -154,7 +168,29 @@ export function GalleryPage() {
 
   const [railOpen, setRailOpen] = useState(true)
   const [mobileRailOpen, setMobileRailOpen] = useState(false)
-  const [activeScope, setActiveScope] = useState('all')
+  const [activeScope, setActiveScopeState] = useState(loadInitialGalleryScope)
+  const isExtensionView = activeScope === 'extension'
+  const setActiveScope = useCallback((next: string) => {
+    setActiveScopeState(next)
+    if (next === 'extension') {
+      setPinned(false)
+      setInspected(null)
+      setLightboxId(null)
+      setLightboxOriginRect(null)
+    }
+    if (typeof window === 'undefined') return
+    try {
+      const url = new URL(window.location.href)
+      if (next === 'extension') {
+        url.searchParams.set('tab', 'extension')
+      } else {
+        url.searchParams.delete('tab')
+      }
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+    } catch {
+      // Ignore history API restrictions.
+    }
+  }, [])
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [filterModels, setFilterModels] = useState<string[]>([])
@@ -213,8 +249,135 @@ export function GalleryPage() {
 
   const hoverShowTimerRef = useRef<number | null>(null)
   const hoverHideTimerRef = useRef<number | null>(null)
+  const hoverTargetRef = useRef<{ id: number; rect: DOMRect } | null>(null)
+  const hoverOverPopupRef = useRef(false)
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null)
+  const pinnedRef = useRef(false)
+  const inspectedRef = useRef<{ id: number; rect: DOMRect } | null>(null)
+  pinnedRef.current = pinned
+  inspectedRef.current = inspected
   const lastSelectedIdRef = useRef<number | null>(null)
   const activeCollectionRef = useRef<GalleryCollection | null>(null)
+
+  const hoverBlocked =
+    isExtensionView ||
+    lightboxId != null ||
+    uploadOpen ||
+    galleryFormOpen ||
+    authDialogOpen ||
+    blockedTagsOpen ||
+    shortcutsOpen ||
+    pendingDeleteArtwork != null ||
+    pendingDeleteGallery != null ||
+    confirmBatchDeleteOpen
+
+  const clearHoverShowTimer = useCallback(() => {
+    if (hoverShowTimerRef.current != null) {
+      window.clearTimeout(hoverShowTimerRef.current)
+      hoverShowTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleHoverDwell = useCallback((targetId?: number) => {
+    if (hoverShowTimerRef.current != null) {
+      window.clearTimeout(hoverShowTimerRef.current)
+      hoverShowTimerRef.current = null
+    }
+    if (pinnedRef.current || hoverOverPopupRef.current) return
+    hoverShowTimerRef.current = window.setTimeout(() => {
+      hoverShowTimerRef.current = null
+      if (pinnedRef.current || hoverOverPopupRef.current) return
+
+      let resolvedId = targetId ?? hoverTargetRef.current?.id ?? null
+      let resolvedRect: DOMRect | null = null
+      const pos = lastPointerPosRef.current
+      if (
+        targetId == null &&
+        pos &&
+        typeof document.elementsFromPoint === 'function'
+      ) {
+        const topEl = document.elementsFromPoint(pos.x, pos.y)[0]
+        const cardEl =
+          topEl instanceof HTMLElement
+            ? topEl.closest<HTMLElement>('[data-artwork-id]')
+            : null
+        if (!cardEl) {
+          hoverTargetRef.current = null
+          return
+        }
+        const parsedId = Number.parseInt(
+          cardEl.getAttribute('data-artwork-id') ?? '',
+          10
+        )
+        if (!Number.isFinite(parsedId)) return
+        resolvedId = parsedId
+        resolvedRect = cardEl.getBoundingClientRect()
+        hoverTargetRef.current = { id: parsedId, rect: resolvedRect }
+      }
+
+      if (resolvedId == null) return
+      if (hoverTargetRef.current && hoverTargetRef.current.id !== resolvedId) {
+        return
+      }
+      const el =
+        resolvedRect == null
+          ? document.querySelector<HTMLElement>(
+              `[data-artwork-id="${resolvedId}"]`
+            )
+          : null
+      const rect =
+        resolvedRect ?? el?.getBoundingClientRect() ?? hoverTargetRef.current?.rect
+      if (!rect) return
+      setInspected({ id: resolvedId, rect })
+    }, HOVER_DWELL_MS)
+  }, [])
+
+  useEffect(() => {
+    if (hoverBlocked) {
+      clearHoverShowTimer()
+      hoverTargetRef.current = null
+      hoverOverPopupRef.current = false
+      return
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return
+      const prev = lastPointerPosRef.current
+      const moved =
+        prev == null || prev.x !== event.clientX || prev.y !== event.clientY
+      lastPointerPosRef.current = { x: event.clientX, y: event.clientY }
+      if (!moved || pinnedRef.current || hoverOverPopupRef.current) return
+      if (hoverTargetRef.current == null) return
+      if (inspectedRef.current?.id === hoverTargetRef.current.id) return
+      scheduleHoverDwell(hoverTargetRef.current.id)
+    }
+
+    const onScroll = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('.gal-inspector') != null
+      ) {
+        return
+      }
+      if (pinnedRef.current || hoverOverPopupRef.current) return
+      clearHoverShowTimer()
+      if (inspectedRef.current != null) {
+        setInspected(null)
+      }
+      hoverTargetRef.current = null
+      if (lastPointerPosRef.current != null) {
+        scheduleHoverDwell()
+      }
+    }
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true })
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('scroll', onScroll, { capture: true })
+      clearHoverShowTimer()
+    }
+  }, [hoverBlocked, clearHoverShowTimer, scheduleHoverDwell])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search), 180)
@@ -452,7 +615,7 @@ export function GalleryPage() {
 
   // Initial load on auth / filter / scope / sort / invalidation changes.
   useEffect(() => {
-    if (!authUser) return
+    if (!authUser || isExtensionView) return
     const gen = ++generationRef.current
     const isSameScopeRefresh = lastLoadedScopeRef.current === scopeKey
     lastLoadedScopeRef.current = scopeKey
@@ -545,7 +708,7 @@ export function GalleryPage() {
           err instanceof Error ? err.message : t('Failed to load artworks')
         )
       })
-  }, [authUser, queryParams, scopeKey, storedProgress, refreshNonce, t])
+  }, [authUser, isExtensionView, queryParams, scopeKey, storedProgress, refreshNonce, t])
 
   const activeRestoreTarget =
     restoreTarget != null && restoreTarget.key === scopeKey
@@ -659,7 +822,7 @@ export function GalleryPage() {
     } catch (error) {
       handleServerError(error)
     }
-  }, [invalidateAll, t])
+  }, [invalidateAll, setActiveScope, t])
 
   const requireAuth = useCallback((): boolean => {
     if (authUser) return true
@@ -1310,20 +1473,21 @@ export function GalleryPage() {
       setGlobalDragActive(false)
     }
     const onDragEnter = (event: DragEvent) => {
-      if (!isFileDrag(event)) return
+      if (isExtensionView || !isFileDrag(event)) return
       event.preventDefault()
       dragDepthRef.current += 1
       setGlobalDragActive(true)
     }
     const onDragOver = (event: DragEvent) => {
-      if (isFileDrag(event)) event.preventDefault()
+      if (!isExtensionView && isFileDrag(event)) event.preventDefault()
     }
     const onDragLeave = (event: DragEvent) => {
-      if (!isFileDrag(event)) return
+      if (isExtensionView || !isFileDrag(event)) return
       dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
       if (dragDepthRef.current === 0) setGlobalDragActive(false)
     }
     const onDrop = (event: DragEvent) => {
+      if (isExtensionView) return
       const shouldHandle = isFileDrag(event) && event.dataTransfer != null
       internalDragRef.current = false
       dragDepthRef.current = 0
@@ -1338,6 +1502,7 @@ export function GalleryPage() {
       void gatherDroppedFiles(event.dataTransfer).then(ingestEntries)
     }
     const onPaste = (event: ClipboardEvent) => {
+      if (isExtensionView) return
       const target = document.activeElement as HTMLElement | null
       if (target && /INPUT|TEXTAREA/.test(target.tagName)) return
       const items = [...(event.clipboardData?.items ?? [])]
@@ -1382,11 +1547,13 @@ export function GalleryPage() {
           clearSelection()
           return
         }
+        clearHoverShowTimer()
+        hoverTargetRef.current = null
         setPinned(false)
         setInspected(null)
         return
       }
-      if (inField || lightboxId != null || modalOpen) return
+      if (inField || lightboxId != null || modalOpen || isExtensionView) return
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
         event.preventDefault()
@@ -1481,6 +1648,7 @@ export function GalleryPage() {
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [
+    isExtensionView,
     requireAuth,
     openUploadForGallery,
     ingestEntries,
@@ -1497,6 +1665,7 @@ export function GalleryPage() {
     batchMode,
     inspected,
     artworks,
+    clearHoverShowTimer,
     clearSelection,
     selectAllArtworks,
     handleToggleBlurR18,
@@ -1519,6 +1688,7 @@ export function GalleryPage() {
   let scopeTitle = t('All artworks')
   if (activeScope === 'fav') scopeTitle = t('Favorites')
   else if (activeScope === 'recent') scopeTitle = t('Recent uploads')
+  else if (activeScope === 'extension') scopeTitle = t('Browser extension')
   else if (activeCollection) scopeTitle = activeCollection.name
 
   const activeFilterTokens: Array<{
@@ -1621,21 +1791,23 @@ export function GalleryPage() {
         </Button>
       }
       scrolledCenterContent={
-        <GallerySearchBox
-          compact
-          search={search}
-          filterModels={filterModels}
-          filterRatios={filterRatios}
-          filterMeta={filterMeta}
-          filterArtists={filterArtists}
-          availableArtists={artistsQuery.data ?? []}
-          onSearchChange={setSearch}
-          onToggleModel={(v) => toggleFilterValue(setFilterModels, v)}
-          onToggleRatio={(v) => toggleFilterValue(setFilterRatios, v)}
-          onToggleMeta={(v) => toggleFilterValue(setFilterMeta, v)}
-          onToggleArtist={(v) => toggleFilterValue(setFilterArtists, v)}
-          onResetFilters={resetFilters}
-        />
+        isExtensionView ? null : (
+          <GallerySearchBox
+            compact
+            search={search}
+            filterModels={filterModels}
+            filterRatios={filterRatios}
+            filterMeta={filterMeta}
+            filterArtists={filterArtists}
+            availableArtists={artistsQuery.data ?? []}
+            onSearchChange={setSearch}
+            onToggleModel={(v) => toggleFilterValue(setFilterModels, v)}
+            onToggleRatio={(v) => toggleFilterValue(setFilterRatios, v)}
+            onToggleMeta={(v) => toggleFilterValue(setFilterMeta, v)}
+            onToggleArtist={(v) => toggleFilterValue(setFilterArtists, v)}
+            onResetFilters={resetFilters}
+          />
+        )
       }
     >
       <div className='gallery-shell min-h-svh'>
@@ -1643,6 +1815,7 @@ export function GalleryPage() {
           <GalleryTopbar
             authUser={authUser}
             signingIn={signingIn}
+            hideSearch={isExtensionView}
             search={search}
             filterModels={filterModels}
             filterRatios={filterRatios}
@@ -1713,6 +1886,9 @@ export function GalleryPage() {
             />
 
             <main className='min-w-0 flex-1'>
+              {isExtensionView ? (
+                <ExtensionPanel onAuthError={handleGalleryError} />
+              ) : (
               <GalleryCanvas
                 scopeTitle={scopeTitle}
                 scopeIsPrivate={activeCollection?.visibility === 'private'}
@@ -1768,31 +1944,31 @@ export function GalleryPage() {
               onOpenBlockedTags={() => setBlockedTagsOpen(true)}
               onOpenShortcuts={() => setShortcutsOpen(true)}
               onContextMenuOpen={() => {
-                if (hoverShowTimerRef.current) {
-                  window.clearTimeout(hoverShowTimerRef.current)
-                }
+                clearHoverShowTimer()
                 if (hoverHideTimerRef.current) {
                   window.clearTimeout(hoverHideTimerRef.current)
+                  hoverHideTimerRef.current = null
                 }
+                hoverTargetRef.current = null
                 if (!pinned) setInspected(null)
               }}
               onHoverStart={(art, rect) => {
                 if (pinned && inspected != null && inspected.id !== art.id) return
-                if (hoverHideTimerRef.current) {
-                  window.clearTimeout(hoverHideTimerRef.current)
+                if (hoverBlocked) return
+                if (inspected?.id === art.id) {
+                  if (hoverHideTimerRef.current) {
+                    window.clearTimeout(hoverHideTimerRef.current)
+                    hoverHideTimerRef.current = null
+                  }
+                  hoverTargetRef.current = { id: art.id, rect }
+                  return
                 }
-                if (hoverShowTimerRef.current) {
-                  window.clearTimeout(hoverShowTimerRef.current)
-                }
-                hoverShowTimerRef.current = window.setTimeout(
-                  () => setInspected({ id: art.id, rect }),
-                  inspected ? 30 : 85
-                )
+                hoverTargetRef.current = { id: art.id, rect }
+                scheduleHoverDwell(art.id)
               }}
               onHoverEnd={() => {
-                if (hoverShowTimerRef.current) {
-                  window.clearTimeout(hoverShowTimerRef.current)
-                }
+                hoverTargetRef.current = null
+                clearHoverShowTimer()
                 if (pinned) return
                 hoverHideTimerRef.current = window.setTimeout(
                   () => setInspected(null),
@@ -1883,22 +2059,29 @@ export function GalleryPage() {
               }}
               onReorder={handleReorder}
             />
+              )}
           </main>
         </div>
         </div>
 
-        <HoverInspector
+        {!isExtensionView ? (
+          <>
+            <HoverInspector
           artwork={inspectedArtwork}
           anchorRect={inspected?.rect ?? null}
           collection={findCollection(inspectedArtwork?.gallery_id ?? null)}
           pinned={pinned}
           followImage={followPopup}
           onPointerEnter={() => {
+            hoverOverPopupRef.current = true
+            clearHoverShowTimer()
             if (hoverHideTimerRef.current) {
               window.clearTimeout(hoverHideTimerRef.current)
+              hoverHideTimerRef.current = null
             }
           }}
           onPointerLeave={() => {
+            hoverOverPopupRef.current = false
             if (!pinned) {
               hoverHideTimerRef.current = window.setTimeout(
                 () => setInspected(null),
@@ -1908,6 +2091,9 @@ export function GalleryPage() {
           }}
           onTogglePin={() => setPinned((prev) => !prev)}
           onClose={() => {
+            clearHoverShowTimer()
+            hoverTargetRef.current = null
+            hoverOverPopupRef.current = false
             setPinned(false)
             setInspected(null)
           }}
@@ -2011,6 +2197,8 @@ export function GalleryPage() {
               : undefined
           }
         />
+          </>
+        ) : null}
 
         {globalDragActive ? (
           <div className='gal-lb-backdrop pointer-events-none'>

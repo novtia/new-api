@@ -1,0 +1,17 @@
+{
+  "version": "1.1.2",
+  "built_at": "2026-12-30T18:20:48.556Z",
+  "targets": {
+    "chromium": {
+      "filename": "chromium.zip",
+      "size_bytes": 32041,
+      "sha256": "4acd3dee86426175bffc5e1798c4ee808a4f8c390812b6f9733116cbd9d58da5"
+    },
+    "firefox": {
+      "filename": "firefox.xpi",
+      "size_bytes": 32109,
+      "sha256": "a821eb3473cc413457861d69c4198b86b3434f1ec3317dfb5203286ff4e84ea1",
+      "signed": false
+    }
+  }
+}

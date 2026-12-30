@@ -24,6 +24,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  Puzzle,
   Star,
   X,
 } from 'lucide-react'
@@ -78,10 +79,16 @@ export function GalleryRail(props: GalleryRailProps) {
         )
       : 0
 
-  const discoverItems = [
+  const discoverItems: Array<{
+    id: string
+    name: string
+    count: number | null
+    icon: typeof LayoutGrid
+  }> = [
     { id: 'all', name: t('All artworks'), count: props.counts.all, icon: LayoutGrid },
     { id: 'fav', name: t('Favorites'), count: props.counts.fav, icon: Star },
     { id: 'recent', name: t('Recent uploads'), count: props.counts.recent, icon: Clock },
+    { id: 'extension', name: t('Browser extension'), count: null, icon: Puzzle },
   ]
 
   const renderGalleryRow = (col: GalleryCollection) => {
@@ -245,9 +252,11 @@ export function GalleryRail(props: GalleryRailProps) {
                 >
                   <Icon className='size-3.5 shrink-0 text-[var(--gal-muted)]' />
                   <span className='min-w-0 flex-1 truncate'>{item.name}</span>
-                  <span className='font-mono text-[11px] text-[var(--gal-muted)]'>
-                    {formatNumber(item.count, locale)}
-                  </span>
+                  {item.count !== null ? (
+                    <span className='font-mono text-[11px] text-[var(--gal-muted)]'>
+                      {formatNumber(item.count, locale)}
+                    </span>
+                  ) : null}
                 </button>
               )
             })}

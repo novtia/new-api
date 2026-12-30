@@ -125,7 +125,7 @@ export interface GalleryQuota {
 
 export interface GalleryUploadResultItem {
   filename: string
-  status: 'created' | 'dup' | 'quota_exceeded' | 'invalid_file' | 'error'
+  status: 'created' | 'dup' | 'skipped' | 'quota_exceeded' | 'invalid_file' | 'error'
   message?: string
   artwork?: GalleryArtwork
   gallery_id?: number
@@ -178,4 +178,49 @@ export interface GalleryAuthMeResponse {
   discord_available: boolean
   turnstile_enabled: boolean
   turnstile_site_key: string
+}
+
+export interface GalleryExtensionTarget {
+  available: boolean
+  filename?: string
+  size_bytes?: number
+  sha256?: string
+  signed?: boolean
+  download_url?: string
+}
+
+export interface GalleryExtensionMeta {
+  available: boolean
+  version?: string
+  built_at?: string
+  targets: {
+    chromium?: GalleryExtensionTarget
+    firefox?: GalleryExtensionTarget
+  }
+  limits?: {
+    max_file_bytes: number
+    max_image_pixels: number
+    max_image_edge: number
+  }
+}
+
+export interface GalleryExtensionToken {
+  id: number
+  gallery_user_id: number
+  name: string
+  token_prefix: string
+  created_at: number
+  last_used_at: number
+  expires_at: number
+  revoked_at: number
+}
+
+export interface GalleryExtensionTokensResponse {
+  items: GalleryExtensionToken[]
+  max_active: number
+}
+
+export interface GalleryExtensionCreateTokenResponse {
+  token: string
+  item: GalleryExtensionToken
 }

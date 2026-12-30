@@ -238,7 +238,7 @@ For commercial licensing, please contact support@quantumnous.com
   border: 1px solid var(--gal-line-strong);
   transform: translateY(-50%) rotate(45deg);
   pointer-events: none;
-  z-index: -1;
+  z-index: 2;
 }
 
 .gal-inspector.is-pinned .gal-inspector-caret {

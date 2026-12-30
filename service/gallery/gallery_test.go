@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -17,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"unicode/utf16"
 
@@ -1096,4 +1098,250 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return fn(r)
+}
+
+func TestParseStrictNovelAIMetadataSharedFixtures(t *testing.T) {
+	rawJSON, err := os.ReadFile("../../extension/__tests__/fixtures/novelai-meta-cases.json")
+	require.NoError(t, err)
+
+	type chunkSpec struct {
+		Type       string `json:"type"`
+		Key        string `json:"key"`
+		Value      string `json:"value"`
+		Compressed bool   `json:"compressed"`
+	}
+	type fixtureCase struct {
+		Name         string      `json:"name"`
+		Kind         string      `json:"kind"`
+		Filename     string      `json:"filename"`
+		Chunks       []chunkSpec `json:"chunks"`
+		ExtraChunks  []chunkSpec `json:"extraChunks"`
+		Magic        string      `json:"magic"`
+		Width        int         `json:"width"`
+		Height       int         `json:"height"`
+		Payload      string      `json:"payload"`
+		Endian       string      `json:"endian"`
+		Encoding     string      `json:"encoding"`
+		TagType      uint16      `json:"tagType"`
+		UserComment  string      `json:"userComment"`
+		ExpectMatch  bool        `json:"expectMatch"`
+		ExpectModel  string      `json:"expectModel"`
+		ExpectPrompt string      `json:"expectPrompt"`
+		ExpectSeed   string      `json:"expectSeed"`
+		ExpectR18    bool        `json:"expectR18"`
+	}
+
+	var cases []fixtureCase
+	require.NoError(t, common.Unmarshal(rawJSON, &cases))
+	require.NotEmpty(t, cases)
+
+	appendChunks := func(base []byte, specs []chunkSpec) []byte {
+		if len(specs) == 0 {
+			return base
+		}
+		var out bytes.Buffer
+		out.Write(base[:len(base)-12])
+		for _, spec := range specs {
+			var payload bytes.Buffer
+			switch spec.Type {
+			case "tEXt":
+				payload.WriteString(spec.Key)
+				payload.WriteByte(0)
+				payload.WriteString(spec.Value)
+			case "zTXt":
+				var zBuf bytes.Buffer
+				zw := zlib.NewWriter(&zBuf)
+				_, err := zw.Write([]byte(spec.Value))
+				require.NoError(t, err)
+				require.NoError(t, zw.Close())
+				payload.WriteString(spec.Key)
+				payload.Write([]byte{0, 0})
+				payload.Write(zBuf.Bytes())
+			case "iTXt":
+				payload.WriteString(spec.Key)
+				payload.WriteByte(0)
+				if spec.Compressed {
+					payload.Write([]byte{1, 0, 0, 0})
+					var zBuf bytes.Buffer
+					zw := zlib.NewWriter(&zBuf)
+					_, err := zw.Write([]byte(spec.Value))
+					require.NoError(t, err)
+					require.NoError(t, zw.Close())
+					payload.Write(zBuf.Bytes())
+				} else {
+					payload.Write([]byte{0, 0, 0, 0})
+					payload.WriteString(spec.Value)
+				}
+			}
+			writePNGChunk(&out, spec.Type, payload.Bytes())
+		}
+		out.Write(base[len(base)-12:])
+		return out.Bytes()
+	}
+
+	makeStealthRGB := func(w, h int, magic string, payload []byte) []byte {
+		var packet bytes.Buffer
+		packet.WriteString(magic)
+		var lenBuf [4]byte
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(payload)*8))
+		packet.Write(lenBuf[:])
+		packet.Write(payload)
+		raw := packet.Bytes()
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := range h {
+			for x := range w {
+				img.SetRGBA(x, y, color.RGBA{R: 40, G: 80, B: 120, A: 255})
+			}
+		}
+		for byteIdx, b := range raw {
+			for bitIdx := range 8 {
+				bit := (b >> uint(7-bitIdx)) & 1
+				pos := byteIdx*8 + bitIdx
+				pixelIdx := pos / 3
+				ch := pos % 3
+				x := pixelIdx / h
+				y := pixelIdx % h
+				c := img.RGBAAt(x, y)
+				switch ch {
+				case 0:
+					c.R = (c.R & 0xFE) | bit
+				case 1:
+					c.G = (c.G & 0xFE) | bit
+				case 2:
+					c.B = (c.B & 0xFE) | bit
+				}
+				img.SetRGBA(x, y, c)
+			}
+		}
+		var out bytes.Buffer
+		require.NoError(t, png.Encode(&out, img))
+		return out.Bytes()
+	}
+
+	buildWebP := func(tc fixtureCase) []byte {
+		var order binary.ByteOrder = binary.BigEndian
+		endianTag := "MM"
+		if tc.Endian == "little" {
+			order = binary.LittleEndian
+			endianTag = "II"
+		}
+		var uc bytes.Buffer
+		if tc.Encoding == "utf16" {
+			uc.WriteString("UNICODE\x00")
+			for _, code := range utf16.Encode([]rune(tc.UserComment)) {
+				var b [2]byte
+				order.PutUint16(b[:], code)
+				uc.Write(b[:])
+			}
+		} else {
+			uc.WriteString("ASCII\x00\x00\x00")
+			uc.WriteString(tc.UserComment)
+		}
+		var tiff bytes.Buffer
+		var u16b [2]byte
+		var u32b [4]byte
+		tiff.WriteString(endianTag)
+		order.PutUint16(u16b[:], 42)
+		tiff.Write(u16b[:])
+		order.PutUint32(u32b[:], 8)
+		tiff.Write(u32b[:])
+		order.PutUint16(u16b[:], 1)
+		tiff.Write(u16b[:])
+		order.PutUint16(u16b[:], 0x9286)
+		tiff.Write(u16b[:])
+		tagType := tc.TagType
+		if tagType == 0 {
+			tagType = 7
+		}
+		order.PutUint16(u16b[:], tagType)
+		tiff.Write(u16b[:])
+		order.PutUint32(u32b[:], uint32(uc.Len()))
+		tiff.Write(u32b[:])
+		order.PutUint32(u32b[:], 26)
+		tiff.Write(u32b[:])
+		order.PutUint32(u32b[:], 0)
+		tiff.Write(u32b[:])
+		tiff.Write(uc.Bytes())
+
+		var webp bytes.Buffer
+		webp.WriteString("RIFF")
+		binary.LittleEndian.PutUint32(u32b[:], uint32(4+8+tiff.Len()+(tiff.Len()&1)))
+		webp.Write(u32b[:])
+		webp.WriteString("WEBPEXIF")
+		binary.LittleEndian.PutUint32(u32b[:], uint32(tiff.Len()))
+		webp.Write(u32b[:])
+		webp.Write(tiff.Bytes())
+		if tiff.Len()&1 == 1 {
+			webp.WriteByte(0)
+		}
+		return webp.Bytes()
+	}
+
+	buildJPEG := func(userComment string) []byte {
+		uc := append([]byte("ASCII\x00\x00\x00"), []byte(userComment)...)
+		var tiff bytes.Buffer
+		var u16b [2]byte
+		var u32b [4]byte
+		tiff.WriteString("II")
+		binary.LittleEndian.PutUint16(u16b[:], 42)
+		tiff.Write(u16b[:])
+		binary.LittleEndian.PutUint32(u32b[:], 8)
+		tiff.Write(u32b[:])
+		binary.LittleEndian.PutUint16(u16b[:], 1)
+		tiff.Write(u16b[:])
+		binary.LittleEndian.PutUint16(u16b[:], 0x9286)
+		tiff.Write(u16b[:])
+		binary.LittleEndian.PutUint16(u16b[:], 7)
+		tiff.Write(u16b[:])
+		binary.LittleEndian.PutUint32(u32b[:], uint32(len(uc)))
+		tiff.Write(u32b[:])
+		binary.LittleEndian.PutUint32(u32b[:], 26)
+		tiff.Write(u32b[:])
+		binary.LittleEndian.PutUint32(u32b[:], 0)
+		tiff.Write(u32b[:])
+		tiff.Write(uc)
+
+		payloadLen := 6 + tiff.Len() + 2
+		var out bytes.Buffer
+		out.Write([]byte{0xFF, 0xD8, 0xFF, 0xE1})
+		binary.BigEndian.PutUint16(u16b[:], uint16(payloadLen))
+		out.Write(u16b[:])
+		out.WriteString("Exif\x00\x00")
+		out.Write(tiff.Bytes())
+		out.Write([]byte{0xFF, 0xD9})
+		return out.Bytes()
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			var data []byte
+			switch tc.Kind {
+			case "png_text":
+				base := makeSamplePNGWithText(t, 16, 16, nil)
+				data = appendChunks(base, tc.Chunks)
+			case "png_stealth":
+				var base []byte
+				if tc.Magic == "stealth_rgbinfo" {
+					base = makeStealthRGB(tc.Width, tc.Height, tc.Magic, []byte(tc.Payload))
+				} else {
+					base = makeSamplePNGWithStealthAlpha(t, tc.Width, tc.Height, tc.Magic, []byte(tc.Payload))
+				}
+				data = appendChunks(base, tc.ExtraChunks)
+			case "webp_exif":
+				data = buildWebP(tc)
+			case "jpeg_exif":
+				data = buildJPEG(tc.UserComment)
+			default:
+				t.Fatalf("unknown fixture kind: %s", tc.Kind)
+			}
+			meta, ok := ParseStrictNovelAIMetadata(data, tc.Filename)
+			assert.Equal(t, tc.ExpectMatch, ok)
+			if tc.ExpectMatch {
+				assert.Equal(t, tc.ExpectModel, meta.Model)
+				assert.Equal(t, tc.ExpectPrompt, meta.Prompt)
+				assert.Equal(t, tc.ExpectSeed, meta.Seed)
+				assert.Equal(t, tc.ExpectR18, meta.AutoR18Hint)
+			}
+		})
+	}
 }

@@ -3,10 +3,12 @@ package gallery
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"io"
 	"regexp"
@@ -89,6 +91,19 @@ func DetectR18Hint(prompt, filename string) bool {
 	return r18HintRegex.MatchString(prompt + " " + filename)
 }
 
+func inflatePNGTextBounded(compressed []byte) (string, bool) {
+	zr, err := zlib.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return "", false
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(io.LimitReader(zr, maxMetaTextLen+1))
+	if err != nil || len(raw) > maxMetaTextLen {
+		return "", false
+	}
+	return truncateText(string(raw), maxMetaTextLen), true
+}
+
 func parsePNGTextChunks(data []byte) map[string]string {
 	texts := make(map[string]string)
 	if len(data) < 24 || !bytes.HasPrefix(data, pngSignature) {
@@ -110,14 +125,25 @@ func parsePNGTextChunks(data []byte) map[string]string {
 				if key, val, ok := bytes.Cut(chunk, []byte{0}); ok && len(key) > 0 {
 					texts[string(key)] = truncateText(string(val), maxMetaTextLen)
 				}
+			case "zTXt":
+				key, rest, ok := bytes.Cut(chunk, []byte{0})
+				if ok && len(key) > 0 && len(rest) >= 1 && rest[0] == 0 {
+					if inflated, ok2 := inflatePNGTextBounded(rest[1:]); ok2 {
+						texts[string(key)] = inflated
+					}
+				}
 			case "iTXt":
 				key, rest, ok := bytes.Cut(chunk, []byte{0})
-				if ok && len(key) > 0 && len(rest) >= 2 && rest[0] == 0 {
-					// Skip compressionFlag, compressionMethod, languageTag\0, translatedKeyword\0.
+				if ok && len(key) > 0 && len(rest) >= 2 && (rest[0] == 0 || rest[0] == 1) && rest[1] == 0 {
+					compressionFlag := rest[0]
 					afterMethod := rest[2:]
 					if _, afterLang, ok2 := bytes.Cut(afterMethod, []byte{0}); ok2 {
 						if _, textVal, ok3 := bytes.Cut(afterLang, []byte{0}); ok3 {
-							texts[string(key)] = truncateText(string(textVal), maxMetaTextLen)
+							if compressionFlag == 0 {
+								texts[string(key)] = truncateText(string(textVal), maxMetaTextLen)
+							} else if inflated, ok4 := inflatePNGTextBounded(textVal); ok4 {
+								texts[string(key)] = inflated
+							}
 						}
 					}
 				}
@@ -143,6 +169,7 @@ type novelAIComment struct {
 	Source        string   `json:"source"`
 	Model         string   `json:"model"`
 	ModelName     string   `json:"model_name"`
+	ModelHash     string   `json:"model_hash"`
 	V4Prompt      *struct {
 		Caption struct {
 			BaseCaption  string `json:"base_caption"`
@@ -232,7 +259,17 @@ func parsePNGStealthMetadata(data []byte) map[string]string {
 	case *image.RGBA:
 		pix, stride = src.Pix, src.Stride
 	default:
-		return nil
+		bounds := img.Bounds()
+		if bounds.Dx() != w || bounds.Dy() != h {
+			return nil
+		}
+		nrgba := image.NewNRGBA(image.Rect(0, 0, w, h))
+		for y := range h {
+			for x := range w {
+				nrgba.SetNRGBA(x, y, color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA))
+			}
+		}
+		pix, stride, hasAlpha = nrgba.Pix, nrgba.Stride, colorType == 6
 	}
 
 	var payload []byte
@@ -359,10 +396,11 @@ func decodeUTF16Bytes(raw []byte, order binary.ByteOrder) string {
 	return string(utf16.Decode(u16))
 }
 
-func scanExifUserComment(exif []byte, order binary.ByteOrder, ifdOff, depth int) string {
-	if depth > 2 || ifdOff < 0 || ifdOff+2 > len(exif) {
+func scanExifUserComment(exif []byte, order binary.ByteOrder, ifdOff, depth int, visited map[int]bool) string {
+	if depth > 2 || ifdOff < 0 || ifdOff+2 > len(exif) || visited[ifdOff] {
 		return ""
 	}
+	visited[ifdOff] = true
 	entryCount := min(int(order.Uint16(exif[ifdOff:ifdOff+2])), 512)
 	for i := range entryCount {
 		eoff := ifdOff + 2 + i*12
@@ -370,15 +408,17 @@ func scanExifUserComment(exif []byte, order binary.ByteOrder, ifdOff, depth int)
 			break
 		}
 		tag := order.Uint16(exif[eoff : eoff+2])
+		typ := order.Uint16(exif[eoff+2 : eoff+4])
 		count := int(order.Uint32(exif[eoff+4 : eoff+8]))
 		valOff := int(order.Uint32(exif[eoff+8 : eoff+12]))
 		if tag == 0x8769 {
-			if sub := scanExifUserComment(exif, order, valOff, depth+1); sub != "" {
+			if sub := scanExifUserComment(exif, order, valOff, depth+1, visited); sub != "" {
 				return sub
 			}
 			continue
 		}
-		if tag != 0x9286 || count <= 0 || count > maxPNGChunkDataBytes {
+		// UserComment must be byte-sized TIFF type: BYTE(1), ASCII(2), or UNDEFINED(7).
+		if tag != 0x9286 || (typ != 1 && typ != 2 && typ != 7) || count <= 0 || count > maxPNGChunkDataBytes {
 			continue
 		}
 		var raw []byte
@@ -408,11 +448,7 @@ func scanExifUserComment(exif []byte, order binary.ByteOrder, ifdOff, depth int)
 	return ""
 }
 
-func parseExifMetadata(data []byte) map[string]string {
-	exif := extractWebPExif(data)
-	if exif == nil {
-		exif = extractJPEGExif(data)
-	}
+func parseExifBytes(exif []byte) map[string]string {
 	if len(exif) < 8 {
 		return nil
 	}
@@ -435,7 +471,7 @@ func parseExifMetadata(data []byte) map[string]string {
 		return nil
 	}
 	ifdOff := int(order.Uint32(exif[4:8]))
-	uc := scanExifUserComment(exif, order, ifdOff, 0)
+	uc := scanExifUserComment(exif, order, ifdOff, 0, make(map[int]bool))
 	if uc == "" {
 		return nil
 	}
@@ -467,20 +503,95 @@ func parseExifMetadata(data []byte) map[string]string {
 	return map[string]string{"Description": uc}
 }
 
-func inferNovelAIModel(source string) string {
-	lower := strings.ToLower(source)
+func parseExifMetadata(data []byte) map[string]string {
+	exif := extractWebPExif(data)
+	if exif == nil {
+		exif = extractJPEGExif(data)
+	}
+	return parseExifBytes(exif)
+}
+
+func parseWebPExifMetadata(data []byte) map[string]string {
+	return parseExifBytes(extractWebPExif(data))
+}
+
+var novelAIModelByHash = map[string]string{
+	"0ADF9AB7": "nai-diffusion-5-full",
+	"DB276663": "nai-diffusion-5-curated",
+	"657484A5": "nai-diffusion-5-full-inpainting",
+	"4BDE2A90": "nai-diffusion-4-5-full",
+	"C02D4F98": "nai-diffusion-4-5-curated",
+	"37442FCA": "nai-diffusion-4-full",
+}
+
+func inferNovelAIModel(sources ...string) string {
+	var nonHash strings.Builder
+	for _, raw := range sources {
+		if raw == "" {
+			continue
+		}
+		for _, tok := range strings.FieldsFunc(raw, func(r rune) bool {
+			return !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F'))
+		}) {
+			if len(tok) == 8 {
+				if mapped, ok := novelAIModelByHash[strings.ToUpper(tok)]; ok {
+					return mapped
+				}
+			}
+		}
+		nonHash.WriteByte(' ')
+		for _, part := range strings.Fields(raw) {
+			if len(part) == 8 && isHexString(part) {
+				continue
+			}
+			nonHash.WriteString(part)
+			nonHash.WriteByte(' ')
+		}
+	}
+	lower := strings.ToLower(nonHash.String())
+	isCurated := strings.Contains(lower, "curated")
+	isInpaint := strings.Contains(lower, "inpaint") || strings.Contains(lower, "infill")
+	isMedium := strings.Contains(lower, "medium")
 	switch {
-	case strings.Contains(lower, "5"):
-		return "nai-diffusion-5-full"
 	case strings.Contains(lower, "4.5"), strings.Contains(lower, "4-5"):
+		if isCurated {
+			return "nai-diffusion-4-5-curated"
+		}
 		return "nai-diffusion-4-5-full"
+	case strings.Contains(lower, "5"):
+		if isCurated && isInpaint {
+			return "nai-diffusion-5-curated-inpainting"
+		}
+		if isCurated {
+			return "nai-diffusion-5-curated"
+		}
+		if isInpaint {
+			return "nai-diffusion-5-full-inpainting"
+		}
+		if isMedium {
+			return "nai-diffusion-5-full-medium"
+		}
+		return "nai-diffusion-5-full"
 	case strings.Contains(lower, "4"):
+		if isCurated {
+			return "nai-diffusion-4-curated-preview"
+		}
 		return "nai-diffusion-4-full"
 	case strings.Contains(lower, "3"):
 		return "nai-diffusion-3"
 	default:
 		return "nai-diffusion-5-full"
 	}
+}
+
+func isHexString(s string) bool {
+	for i := range len(s) {
+		b := s[i]
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func stringifySeed(v any) string {
@@ -498,92 +609,168 @@ func stringifySeed(v any) string {
 	}
 }
 
+func hasV4CaptionObject(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var obj struct {
+		Caption json.RawMessage `json:"caption"`
+	}
+	if err := common.Unmarshal(raw, &obj); err != nil {
+		return false
+	}
+	trimmed := bytes.TrimSpace(obj.Caption)
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+func parseNovelAICommentFromTexts(texts map[string]string, filename string, strict bool) (ParsedMetadata, bool) {
+	rawComment := strings.TrimSpace(strings.TrimPrefix(texts["Comment"], "\uFEFF"))
+	if rawComment == "" || !strings.HasPrefix(rawComment, "{") {
+		return ParsedMetadata{}, false
+	}
+	var rawFields map[string]json.RawMessage
+	if err := common.Unmarshal([]byte(rawComment), &rawFields); err != nil {
+		return ParsedMetadata{}, false
+	}
+	if _, hasReqType := rawFields["req_type"]; strict && hasReqType {
+		return ParsedMetadata{}, false
+	}
+	var c novelAIComment
+	if err := common.Unmarshal([]byte(rawComment), &c); err != nil {
+		return ParsedMetadata{}, false
+	}
+	prompt := c.Prompt
+	if prompt == "" {
+		prompt = texts["Description"]
+	}
+	if prompt == "" && c.V4Prompt != nil {
+		prompt = c.V4Prompt.Caption.BaseCaption
+	}
+	undesired := c.UC
+	if undesired == "" && c.V4NegativePrompt != nil {
+		undesired = c.V4NegativePrompt.Caption.BaseCaption
+	}
+	sampler := truncateText(c.Sampler, 64)
+	noiseSchedule := truncateText(c.NoiseSchedule, 64)
+	seed := stringifySeed(c.Seed)
+	var chars []model.GalleryCharacter
+	if c.V4Prompt != nil {
+		for i, ch := range c.V4Prompt.Caption.CharCaptions {
+			if i >= 12 || strings.TrimSpace(ch.CharCaption) == "" {
+				continue
+			}
+			pos := ""
+			if len(ch.Centers) > 0 {
+				pos = fmt.Sprintf("%.2f, %.2f", ch.Centers[0].X, ch.Centers[0].Y)
+			}
+			chars = append(chars, model.GalleryCharacter{
+				Name:   fmt.Sprintf("Character %d", i+1),
+				Pos:    pos,
+				Prompt: truncateText(ch.CharCaption, 2048),
+			})
+		}
+	}
+	hasFields := strings.TrimSpace(prompt) != "" ||
+		strings.TrimSpace(undesired) != "" ||
+		c.Steps != nil ||
+		c.Scale != nil ||
+		sampler != "" ||
+		seed != "" ||
+		len(chars) > 0
+	if !hasFields {
+		return ParsedMetadata{}, false
+	}
+	if strict {
+		hasNovelAISig := strings.Contains(strings.ToLower(texts["Software"]), "novelai") ||
+			strings.Contains(strings.ToLower(texts["Source"]), "novelai") ||
+			strings.Contains(strings.ToLower(c.Source), "novelai")
+		hasV4Sig := hasV4CaptionObject(rawFields["v4_prompt"]) || hasV4CaptionObject(rawFields["v4_negative_prompt"])
+		if !hasNovelAISig && !hasV4Sig {
+			return ParsedMetadata{}, false
+		}
+	}
+	meta := ParsedMetadata{
+		HasMetadata:   true,
+		Prompt:        truncateText(prompt, maxMetaTextLen),
+		Undesired:     truncateText(undesired, maxMetaTextLen),
+		Steps:         c.Steps,
+		Scale:         c.Scale,
+		CfgRescale:    c.CfgRescale,
+		Sampler:       sampler,
+		NoiseSchedule: noiseSchedule,
+		Seed:          seed,
+		Characters:    chars,
+		Model:         inferNovelAIModel(texts["Source"], c.Source, c.Model, c.ModelName, c.ModelHash),
+	}
+	meta.Artists = extractArtists(meta.Prompt)
+	meta.AutoR18Hint = DetectR18Hint(meta.Prompt, filename)
+	return meta, true
+}
+
+// ParseStrictNovelAIMetadata accepts only genuine NovelAI metadata carried in
+// PNG text chunks (tEXt/iTXt/zTXt), PNG Stealth Alpha/RGB LSBs, or WebP EXIF
+// UserComment. A1111 parameters, plain Description text, empty JSON, and
+// request payloads containing req_type are rejected.
+func ParseStrictNovelAIMetadata(data []byte, filename string) (ParsedMetadata, bool) {
+	if bytes.HasPrefix(data, pngSignature) {
+		texts := parsePNGTextChunks(data)
+		if meta, ok := parseNovelAICommentFromTexts(texts, filename, true); ok {
+			return meta, true
+		}
+		if stealth := parsePNGStealthMetadata(data); len(stealth) > 0 {
+			if meta, ok := parseNovelAICommentFromTexts(stealth, filename, true); ok {
+				return meta, true
+			}
+		}
+		return ParsedMetadata{}, false
+	}
+	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		if exifMeta := parseWebPExifMetadata(data); len(exifMeta) > 0 {
+			return parseNovelAICommentFromTexts(exifMeta, filename, true)
+		}
+	}
+	return ParsedMetadata{}, false
+}
+
 func ParseImageMetadata(data []byte, filename string) ParsedMetadata {
 	meta := ParsedMetadata{}
+	fallbackDesc := ""
 	texts := parsePNGTextChunks(data)
-	if texts["Comment"] == "" && texts["parameters"] == "" && texts["Description"] == "" {
+	if desc := texts["Description"]; desc != "" {
+		fallbackDesc = desc
+	}
+	if parsed, ok := parseNovelAICommentFromTexts(texts, filename, false); ok {
+		return parsed
+	}
+	if texts["parameters"] == "" {
 		if stealth := parsePNGStealthMetadata(data); len(stealth) > 0 {
-			texts = stealth
+			if desc := stealth["Description"]; desc != "" && fallbackDesc == "" {
+				fallbackDesc = desc
+			}
+			if parsed, ok := parseNovelAICommentFromTexts(stealth, filename, false); ok {
+				return parsed
+			}
+			if stealth["parameters"] != "" {
+				texts = stealth
+			}
 		}
 	}
-	if texts["Comment"] == "" && texts["parameters"] == "" && texts["Description"] == "" {
+	if texts["parameters"] == "" {
 		if exifMeta := parseExifMetadata(data); len(exifMeta) > 0 {
-			texts = exifMeta
+			if desc := exifMeta["Description"]; desc != "" && fallbackDesc == "" {
+				fallbackDesc = desc
+			}
+			if parsed, ok := parseNovelAICommentFromTexts(exifMeta, filename, false); ok {
+				return parsed
+			}
+			if exifMeta["parameters"] != "" {
+				texts = exifMeta
+			}
 		}
 	}
-	if len(texts) == 0 {
+	if texts["parameters"] == "" && fallbackDesc == "" {
 		meta.AutoR18Hint = DetectR18Hint("", filename)
 		return meta
-	}
-
-	if rawComment := strings.TrimPrefix(texts["Comment"], "\uFEFF"); rawComment != "" {
-		var c novelAIComment
-		if err := common.Unmarshal([]byte(rawComment), &c); err == nil {
-			prompt := c.Prompt
-			if prompt == "" {
-				prompt = texts["Description"]
-			}
-			if prompt == "" && c.V4Prompt != nil {
-				prompt = c.V4Prompt.Caption.BaseCaption
-			}
-			undesired := c.UC
-			if undesired == "" && c.V4NegativePrompt != nil {
-				undesired = c.V4NegativePrompt.Caption.BaseCaption
-			}
-			sampler := truncateText(c.Sampler, 64)
-			noiseSchedule := truncateText(c.NoiseSchedule, 64)
-			seed := stringifySeed(c.Seed)
-			var chars []model.GalleryCharacter
-			if c.V4Prompt != nil {
-				for i, ch := range c.V4Prompt.Caption.CharCaptions {
-					if i >= 12 || strings.TrimSpace(ch.CharCaption) == "" {
-						continue
-					}
-					pos := ""
-					if len(ch.Centers) > 0 {
-						pos = fmt.Sprintf("%.2f, %.2f", ch.Centers[0].X, ch.Centers[0].Y)
-					}
-					chars = append(chars, model.GalleryCharacter{
-						Name:   fmt.Sprintf("Character %d", i+1),
-						Pos:    pos,
-						Prompt: truncateText(ch.CharCaption, 2048),
-					})
-				}
-			}
-			hasFields := strings.TrimSpace(prompt) != "" ||
-				strings.TrimSpace(undesired) != "" ||
-				c.Steps != nil ||
-				c.Scale != nil ||
-				sampler != "" ||
-				seed != "" ||
-				len(chars) > 0
-			if hasFields {
-				meta.HasMetadata = true
-				meta.Prompt = truncateText(prompt, maxMetaTextLen)
-				meta.Undesired = truncateText(undesired, maxMetaTextLen)
-				meta.Steps = c.Steps
-				meta.Scale = c.Scale
-				meta.CfgRescale = c.CfgRescale
-				meta.Sampler = sampler
-				meta.NoiseSchedule = noiseSchedule
-				meta.Seed = seed
-				meta.Characters = chars
-				modelSource := texts["Source"]
-				if modelSource == "" {
-					modelSource = c.Source
-				}
-				if modelSource == "" {
-					modelSource = c.Model
-				}
-				if modelSource == "" {
-					modelSource = c.ModelName
-				}
-				meta.Model = inferNovelAIModel(modelSource)
-				meta.Artists = extractArtists(meta.Prompt)
-				meta.AutoR18Hint = DetectR18Hint(meta.Prompt, filename)
-				return meta
-			}
-		}
 	}
 
 	if params := texts["parameters"]; params != "" {
@@ -621,9 +808,9 @@ func ParseImageMetadata(data []byte, filename string) ParsedMetadata {
 		return meta
 	}
 
-	if desc := texts["Description"]; desc != "" {
+	if fallbackDesc != "" {
 		meta.HasMetadata = true
-		meta.Prompt = truncateText(desc, maxMetaTextLen)
+		meta.Prompt = truncateText(fallbackDesc, maxMetaTextLen)
 		meta.Artists = extractArtists(meta.Prompt)
 	}
 	meta.AutoR18Hint = DetectR18Hint(meta.Prompt, filename)

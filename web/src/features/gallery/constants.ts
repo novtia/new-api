@@ -27,8 +27,14 @@ export const GALLERY_PAGE_SIZE = 60
 
 export const GALLERY_MODELS = [
   'nai-diffusion-5-full',
+  'nai-diffusion-5-curated',
+  'nai-diffusion-5-full-medium',
+  'nai-diffusion-5-full-inpainting',
+  'nai-diffusion-5-curated-inpainting',
   'nai-diffusion-4-5-full',
+  'nai-diffusion-4-5-curated',
   'nai-diffusion-4-full',
+  'nai-diffusion-4-curated-preview',
   'nai-diffusion-3',
 ] as const
 

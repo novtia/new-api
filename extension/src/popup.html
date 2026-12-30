@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>moyan.ink 图库</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="head">
+        <div>
+          <h1 data-i18n="popupTitle">moyan.ink 图库</h1>
+          <p class="sub" id="status-line" data-i18n="notConnected">未连接</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="enabled" />
+          <span data-i18n="enabled">启用</span>
+        </label>
+      </header>
+
+      <section class="group">
+        <label class="field">
+          <span data-i18n="serverUrlLabel">站点地址（https://）</span>
+          <input type="url" id="server-url" placeholder="https://moyan.ink" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span data-i18n="tokenLabel">访问令牌（mgext_...）</span>
+          <input type="password" id="token" data-i18n-placeholder="tokenPlaceholder" placeholder="粘贴 mgext_ 令牌" autocomplete="off" />
+        </label>
+        <div class="row-actions">
+          <button type="button" id="save-btn" class="btn primary" data-i18n="saveBtn">保存</button>
+          <button type="button" id="test-btn" class="btn" data-i18n="testBtn">测试连接</button>
+        </div>
+        <p class="msg" id="feedback" hidden></p>
+      </section>
+
+      <section class="group">
+        <div class="two-col">
+          <label class="field">
+            <span data-i18n="defaultGalleryLabel">默认图库</span>
+            <select id="default-gallery">
+              <option value="" data-i18n="uncategorized">未分类</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="visibilityLabel">可见性</span>
+            <select id="default-visibility">
+              <option value="public" data-i18n="visibilityPublic">公开</option>
+              <option value="private" data-i18n="visibilityPrivate">私密</option>
+            </select>
+          </label>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="parse-stealth" />
+          <span data-i18n="parseStealthLabel">解析 Stealth Alpha / RGB 隐写元数据</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="enable-dedup" />
+          <span data-i18n="enableDedupLabel">启用 SHA-256 去重检查</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="auto-r18" />
+          <span data-i18n="autoR18Label">根据 NSFW 关键词自动标记 R18</span>
+        </label>
+        <p class="note" data-i18n="popupNote">提示：提示词含 NSFW 关键词时服务端会自动标记 R18；更改站点地址会为安全起见清空已保存令牌。</p>
+      </section>
+
+      <section class="group">
+        <div class="group-head">
+          <h2 data-i18n="recentUploadsHeading">最近上传</h2>
+          <button type="button" id="toggle-host-btn" class="link-btn" data-i18n="disableThisSite">在当前站点禁用</button>
+        </div>
+        <ul class="recent" id="recent-list"></ul>
+      </section>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

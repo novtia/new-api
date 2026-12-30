@@ -11,6 +11,7 @@ import (
 
 const (
 	DefaultStorageDir         = "./data/gallery"
+	DefaultExtensionDir       = "./data/gallery-extension"
 	DefaultPrivateQuotaBytes  = int64(1) << 30 // 1 GiB per user (actual usage cap, not pre-allocated)
 	DefaultSafetyReserveBytes = int64(2) << 30 // 2 GiB OS/DB safety reserve
 	DefaultMaxFileBytes       = int64(20) << 20
@@ -40,6 +41,7 @@ const (
 type Config struct {
 	StorageBackend     string
 	StorageDir         string
+	ExtensionDir       string
 	S3                 S3Config
 	Mounts             []StorageMount
 	ActiveMount        *StorageMount
@@ -96,6 +98,13 @@ func LoadConfig() Config {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
+	extDir := strings.TrimSpace(common.GetEnvOrDefaultString("GALLERY_EXTENSION_DIR", DefaultExtensionDir))
+	if extDir == "" {
+		extDir = DefaultExtensionDir
+	}
+	if abs, err := filepath.Abs(extDir); err == nil {
+		extDir = abs
+	}
 	privateQuota := envInt64("GALLERY_PRIVATE_QUOTA_BYTES", DefaultPrivateQuotaBytes)
 	if privateQuota <= 0 {
 		privateQuota = DefaultPrivateQuotaBytes
@@ -138,6 +147,7 @@ func LoadConfig() Config {
 	return Config{
 		StorageBackend:     backend,
 		StorageDir:         dir,
+		ExtensionDir:       extDir,
 		S3:                 s3Cfg,
 		Mounts:             mounts,
 		ActiveMount:        active,

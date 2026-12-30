@@ -88,6 +88,15 @@ func SetApiRouter(router *gin.Engine) {
 				galleryBot.POST("/ingest", controller.IngestGalleryBotArtwork)
 			}
 
+			galleryExt := galleryRoute.Group("/ext")
+			galleryExt.Use(controller.GalleryExtensionAuth(), middleware.DisableCache())
+			{
+				galleryExt.GET("/me", controller.GetGalleryExtensionMe)
+				galleryExt.GET("/collections", controller.ListGalleryExtensionCollections)
+				galleryExt.POST("/check", controller.CheckGalleryExtensionHashes)
+				galleryExt.POST("/upload", controller.UploadGalleryExtensionArtwork)
+			}
+
 			galleryRead := galleryRoute.Group("")
 			galleryRead.Use(controller.GalleryUserAuth(), middleware.DisableCache())
 			{
@@ -96,6 +105,8 @@ func SetApiRouter(router *gin.Engine) {
 				galleryRead.GET("/artists", controller.ListGalleryArtists)
 				galleryRead.GET("/artworks", controller.ListGalleryArtworks)
 				galleryRead.GET("/artworks/:id", controller.GetGalleryArtwork)
+				galleryRead.GET("/extension/meta", controller.GetGalleryExtensionMeta)
+				galleryRead.GET("/extension/tokens", controller.ListGalleryExtensionTokens)
 			}
 
 			galleryAuthed := galleryRoute.Group("")
@@ -111,6 +122,9 @@ func SetApiRouter(router *gin.Engine) {
 				galleryAuthed.POST("/artworks/batch-delete", controller.BatchDeleteGalleryArtworks)
 				galleryAuthed.POST("/artworks/reorder", controller.ReorderGalleryArtworks)
 				galleryAuthed.POST("/artworks/:id/favorite", controller.ToggleGalleryArtworkFavorite)
+				galleryAuthed.POST("/extension/tokens", controller.CreateGalleryExtensionToken)
+				galleryAuthed.DELETE("/extension/tokens/:id", controller.RevokeGalleryExtensionToken)
+				galleryAuthed.POST("/extension/tokens/revoke-all", controller.RevokeAllGalleryExtensionTokens)
 			}
 		}
 

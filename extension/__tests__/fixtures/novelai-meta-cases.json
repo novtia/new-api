@@ -1,0 +1,397 @@
+[
+  {
+    "name": "nai-v5-text-comment",
+    "kind": "png_text",
+    "filename": "v5.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V5" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1.2::artist:ciloranko::, 1girl, nsfw\",\"uc\":\"lowres\",\"steps\":28,\"scale\":5.2,\"cfg_rescale\":0.25,\"sampler\":\"k_euler_ancestral\",\"noise_schedule\":\"karras\",\"seed\":3849201742}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "1.2::artist:ciloranko::, 1girl, nsfw",
+    "expectSeed": "3849201742",
+    "expectR18": true
+  },
+  {
+    "name": "nai-v4-itxt-utf8",
+    "kind": "png_text",
+    "filename": "v4.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V4" },
+      {
+        "type": "iTXt",
+        "key": "Comment",
+        "compressed": false,
+        "value": "{\"v4_prompt\":{\"caption\":{\"base_caption\":\"1girl, 月光\",\"char_captions\":[{\"char_caption\":\"white dress\",\"centers\":[{\"x\":0.3,\"y\":0.7}]}]}},\"v4_negative_prompt\":{\"caption\":{\"base_caption\":\"lowres\"}},\"steps\":23,\"scale\":6.0,\"sampler\":\"k_euler\",\"seed\":112233}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-4-full",
+    "expectPrompt": "1girl, 月光",
+    "expectSeed": "112233",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v45-compressed-itxt",
+    "kind": "png_text",
+    "filename": "v45.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V4.5" },
+      {
+        "type": "iTXt",
+        "key": "Comment",
+        "compressed": true,
+        "value": "{\"prompt\":\"artist:nixeu, 1girl, 雨夜\",\"uc\":\"blurry\",\"steps\":28,\"scale\":5.5,\"sampler\":\"k_euler_ancestral\",\"seed\":445566}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-4-5-full",
+    "expectPrompt": "artist:nixeu, 1girl, 雨夜",
+    "expectSeed": "445566",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v5-ztxt",
+    "kind": "png_text",
+    "filename": "ztxt.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V5" },
+      {
+        "type": "zTXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, conservatory\",\"uc\":\"lowres\",\"steps\":24,\"scale\":5.0,\"seed\":778899}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "1girl, conservatory",
+    "expectSeed": "778899",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v4-only-v4prompt-key",
+    "kind": "png_text",
+    "filename": "v4only.png",
+    "chunks": [
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"v4_prompt\":{\"caption\":{\"base_caption\":\"1boy, castle\",\"char_captions\":[]}},\"steps\":20,\"seed\":990011}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "1boy, castle",
+    "expectSeed": "990011",
+    "expectR18": false
+  },
+  {
+    "name": "nai-stealth-alpha-comp",
+    "kind": "png_stealth",
+    "filename": "stealth.png",
+    "magic": "stealth_pngcomp",
+    "width": 64,
+    "height": 64,
+    "extraChunks": [],
+    "payload": "{\"Source\":\"NovelAI Diffusion V5 0ADF9AB7\",\"Description\":\"fallback\",\"Comment\":\"{\\\"prompt\\\":\\\"2::artist:ashiyama::, 1girl\\\",\\\"steps\\\":28,\\\"scale\\\":5.8,\\\"seed\\\":258655884}\"}",
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "2::artist:ashiyama::, 1girl",
+    "expectSeed": "258655884",
+    "expectR18": false
+  },
+  {
+    "name": "nai-stealth-alpha-with-unrelated-desc",
+    "kind": "png_stealth",
+    "filename": "stealth_desc.png",
+    "magic": "stealth_pngcomp",
+    "width": 64,
+    "height": 64,
+    "extraChunks": [
+      { "type": "tEXt", "key": "Description", "value": "Unrelated caption text" }
+    ],
+    "payload": "{\"Source\":\"NovelAI Diffusion V5\",\"Comment\":\"{\\\"prompt\\\":\\\"1girl, lantern\\\",\\\"steps\\\":28,\\\"seed\\\":123456}\"}",
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "1girl, lantern",
+    "expectSeed": "123456",
+    "expectR18": false
+  },
+  {
+    "name": "nai-stealth-rgb-info",
+    "kind": "png_stealth",
+    "filename": "stealth_rgb.png",
+    "magic": "stealth_rgbinfo",
+    "width": 64,
+    "height": 64,
+    "extraChunks": [],
+    "payload": "{\"Software\":\"NovelAI\",\"Source\":\"NovelAI Diffusion V4\",\"Comment\":\"{\\\"prompt\\\":\\\"1girl, beach\\\",\\\"steps\\\":22,\\\"seed\\\":334455}\"}",
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-4-full",
+    "expectPrompt": "1girl, beach",
+    "expectSeed": "334455",
+    "expectR18": false
+  },
+  {
+    "name": "nai-webp-exif-utf16be",
+    "kind": "webp_exif",
+    "filename": "sample.webp",
+    "endian": "big",
+    "encoding": "utf16",
+    "tagType": 7,
+    "userComment": "\uFEFF{\"prompt\":\"0.9::artist:nixeu::, 1girl, nsfw\",\"uc\":\"lowres\",\"steps\":23,\"scale\":7.0,\"seed\":900398677,\"source\":\"NovelAI Diffusion V5 0ADF9AB7\"}",
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "0.9::artist:nixeu::, 1girl, nsfw",
+    "expectSeed": "900398677",
+    "expectR18": true
+  },
+  {
+    "name": "nai-webp-exif-ascii-wrapped",
+    "kind": "webp_exif",
+    "filename": "wrapped.webp",
+    "endian": "little",
+    "encoding": "ascii",
+    "tagType": 7,
+    "userComment": "{\"Comment\":\"{\\\"prompt\\\":\\\"1girl, artist:teshima_nari\\\",\\\"uc\\\":\\\"lowres\\\",\\\"steps\\\":28,\\\"seed\\\":1563181609}\",\"Description\":\"fallback\",\"Source\":\"NovelAI Diffusion V5\",\"Software\":\"NovelAI\"}",
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full",
+    "expectPrompt": "1girl, artist:teshima_nari",
+    "expectSeed": "1563181609",
+    "expectR18": false
+  },
+  {
+    "name": "neg-a1111-parameters",
+    "kind": "png_text",
+    "filename": "a1111.png",
+    "chunks": [
+      { "type": "tEXt", "key": "parameters", "value": "1girl, masterpiece\nNegative prompt: lowres\nSteps: 20, Sampler: Euler a, CFG scale: 7, Seed: 12345" }
+    ],
+    "expectMatch": false
+  },
+  {
+    "name": "neg-plain-description",
+    "kind": "png_text",
+    "filename": "desc.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Description", "value": "Just a sunset photo" }
+    ],
+    "expectMatch": false
+  },
+  {
+    "name": "neg-empty-comment",
+    "kind": "png_text",
+    "filename": "empty.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Comment", "value": "{}" }
+    ],
+    "expectMatch": false
+  },
+  {
+    "name": "neg-req-type-json",
+    "kind": "png_text",
+    "filename": "req.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Comment", "value": "{\"req_type\":\"inpaint\",\"prompt\":\"1girl\",\"steps\":28}" }
+    ],
+    "expectMatch": false
+  },
+  {
+    "name": "neg-generic-uc-steps-json",
+    "kind": "png_text",
+    "filename": "generic.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Comment", "value": "{\"prompt\":\"1girl\",\"uc\":\"lowres\",\"steps\":28,\"sampler\":\"euler\",\"cfg_rescale\":0.2,\"noise_schedule\":\"karras\"}" }
+    ],
+    "expectMatch": false
+  },
+  {
+    "name": "neg-empty-v4-prompt-non-object",
+    "kind": "png_text",
+    "filename": "badv4.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Comment", "value": "{\"prompt\":\"1girl\",\"v4_prompt\":{}}" }
+    ],
+    "expectMatch": false
+  },
+  {
+    "name": "neg-webp-bad-exif-type",
+    "kind": "webp_exif",
+    "filename": "badtype.webp",
+    "endian": "little",
+    "encoding": "ascii",
+    "tagType": 4,
+    "userComment": "{\"Comment\":\"{\\\"prompt\\\":\\\"1girl\\\",\\\"steps\\\":28}\",\"Source\":\"NovelAI Diffusion V5\",\"Software\":\"NovelAI\"}",
+    "expectMatch": false
+  },
+  {
+    "name": "nai-v5-curated-hash",
+    "kind": "png_text",
+    "filename": "v5c.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V5 DB276663" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, winter\",\"uc\":\"lowres\",\"steps\":28,\"scale\":6.0,\"sampler\":\"k_euler_ancestral\",\"model_name\":\"NovelAI Diffusion V5\",\"model_hash\":\"DB276663\",\"seed\":2958392819}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-curated",
+    "expectPrompt": "1girl, winter",
+    "expectSeed": "2958392819",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v5-curated-model-hash-fallback",
+    "kind": "png_text",
+    "filename": "v5c_hash_only.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V5" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, scarf\",\"uc\":\"lowres\",\"steps\":28,\"model_name\":\"NovelAI Diffusion V5\",\"model_hash\":\"db276663\",\"seed\":111222333}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-curated",
+    "expectPrompt": "1girl, scarf",
+    "expectSeed": "111222333",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v5-inpainting-hash",
+    "kind": "png_text",
+    "filename": "v5_inpaint.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V5 657484A5" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, snow\",\"uc\":\"lowres\",\"steps\":28,\"model_name\":\"NovelAI Diffusion V5\",\"model_hash\":\"657484A5\",\"request_type\":\"NativeInfillingRequest\",\"seed\":3692476257}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full-inpainting",
+    "expectPrompt": "1girl, snow",
+    "expectSeed": "3692476257",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v45-full-hash",
+    "kind": "png_text",
+    "filename": "v45f.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V4.5 4BDE2A90" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, moon\",\"uc\":\"lowres\",\"steps\":28,\"seed\":44556677}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-4-5-full",
+    "expectPrompt": "1girl, moon",
+    "expectSeed": "44556677",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v45-curated-hash",
+    "kind": "png_text",
+    "filename": "v45c.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V4.5 C02D4F98" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, forest\",\"uc\":\"lowres\",\"steps\":28,\"seed\":55667788}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-4-5-curated",
+    "expectPrompt": "1girl, forest",
+    "expectSeed": "55667788",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v5-curated-keyword",
+    "kind": "png_text",
+    "filename": "v5c_kw.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V5 Curated" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, dawn\",\"uc\":\"lowres\",\"steps\":28,\"seed\":66778899}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-curated",
+    "expectPrompt": "1girl, dawn",
+    "expectSeed": "66778899",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v4-curated-keyword",
+    "kind": "png_text",
+    "filename": "v4c_kw.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "NovelAI Diffusion V4 Curated" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, twilight\",\"uc\":\"lowres\",\"steps\":23,\"seed\":77889900}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-4-curated-preview",
+    "expectPrompt": "1girl, twilight",
+    "expectSeed": "77889900",
+    "expectR18": false
+  },
+  {
+    "name": "nai-v5-full-medium-keyword",
+    "kind": "png_text",
+    "filename": "v5m_kw.png",
+    "chunks": [
+      { "type": "tEXt", "key": "Software", "value": "NovelAI" },
+      { "type": "tEXt", "key": "Source", "value": "nai-diffusion-5-full-medium" },
+      {
+        "type": "tEXt",
+        "key": "Comment",
+        "value": "{\"prompt\":\"1girl, dusk\",\"uc\":\"lowres\",\"steps\":14,\"seed\":88990011}"
+      }
+    ],
+    "expectMatch": true,
+    "expectModel": "nai-diffusion-5-full-medium",
+    "expectPrompt": "1girl, dusk",
+    "expectSeed": "88990011",
+    "expectR18": false
+  },
+  {
+    "name": "neg-jpeg-exif",
+    "kind": "jpeg_exif",
+    "filename": "photo.jpg",
+    "userComment": "{\"Comment\":\"{\\\"prompt\\\":\\\"1girl\\\",\\\"steps\\\":28}\",\"Source\":\"NovelAI Diffusion V5\",\"Software\":\"NovelAI\"}",
+    "expectMatch": false
+  }
+]
