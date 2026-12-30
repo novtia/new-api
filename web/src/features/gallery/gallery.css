@@ -269,6 +269,7 @@ For commercial licensing, please contact support@quantumnous.com
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  overscroll-behavior: contain;
   will-change: opacity;
 }
 

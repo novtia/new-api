@@ -95,6 +95,7 @@ export interface GalleryArtwork {
   thumb_url: string
   file_url: string
   download_url: string
+  drag_url?: string
   can_edit: boolean
 }
 
@@ -156,6 +157,7 @@ export interface GalleryQueryParams {
   ratios: string[]
   meta: string[]
   artists: string[]
+  exclude?: string[]
   sort: GallerySortMode
   salt: string
   page: number

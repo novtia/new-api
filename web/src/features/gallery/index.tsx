@@ -57,6 +57,7 @@ import {
 } from './api'
 import { ArtworkLightbox } from './components/artwork-lightbox'
 import { BatchActionBar } from './components/batch-action-bar'
+import { BlockedTagsDialog } from './components/blocked-tags-dialog'
 import { CommunityLoginWall } from './components/community-login-wall'
 import { GalleryAuthDialog } from './components/gallery-auth-dialog'
 import { GalleryCanvas } from './components/gallery-canvas'
@@ -81,6 +82,10 @@ import {
   GALLERY_RATIO_FILTERS,
 } from './constants'
 import './gallery.css'
+import {
+  loadGalleryBlockedTags,
+  saveGalleryBlockedTags,
+} from './lib/blocked-tags'
 import { detectR18Hint, parsePngPreviewBuffer } from './lib/png-meta'
 import {
   buildGalleryProgressKey,
@@ -130,6 +135,11 @@ export function GalleryPage() {
   const [authDialogOpen, setAuthDialogOpen] = useState(false)
   const [authErrorMessage, setAuthErrorMessage] = useState('')
   const [signingIn, setSigningIn] = useState(false)
+  const [blockedTagsOpen, setBlockedTagsOpen] = useState(false)
+  const [blockedTagsState, setBlockedTagsState] = useState<{
+    userId: number
+    tags: string[]
+  } | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
 
   useEffect(() => {
@@ -244,6 +254,12 @@ export function GalleryPage() {
   const turnstileEnabled = authQuery.data?.turnstile_enabled ?? false
   const turnstileSiteKey = authQuery.data?.turnstile_site_key ?? ''
 
+  const blockedTags = useMemo(() => {
+    if (!authUser) return []
+    if (blockedTagsState?.userId === authUser.id) return blockedTagsState.tags
+    return loadGalleryBlockedTags(authUser.id)
+  }, [authUser, blockedTagsState])
+
   const progressKey = useMemo(
     () =>
       buildGalleryProgressKey({
@@ -253,6 +269,7 @@ export function GalleryPage() {
         ratios: filterRatios,
         meta: filterMeta,
         artists: filterArtists,
+        blockedTags,
         sort,
       }),
     [
@@ -262,6 +279,7 @@ export function GalleryPage() {
       filterRatios,
       filterMeta,
       filterArtists,
+      blockedTags,
       sort,
     ]
   )
@@ -281,6 +299,7 @@ export function GalleryPage() {
       ratios: filterRatios,
       meta: filterMeta,
       artists: filterArtists,
+      exclude: blockedTags,
       sort,
       salt: randomSalt,
       page: 1,
@@ -293,6 +312,7 @@ export function GalleryPage() {
       filterRatios,
       filterMeta,
       filterArtists,
+      blockedTags,
       sort,
       randomSalt,
     ]
@@ -1347,6 +1367,7 @@ export function GalleryPage() {
         uploadOpen ||
         galleryFormOpen ||
         authDialogOpen ||
+        blockedTagsOpen ||
         pendingDeleteArtwork != null ||
         pendingDeleteGallery != null ||
         confirmBatchDeleteOpen
@@ -1467,6 +1488,7 @@ export function GalleryPage() {
     uploadOpen,
     galleryFormOpen,
     authDialogOpen,
+    blockedTagsOpen,
     pendingDeleteArtwork,
     pendingDeleteGallery,
     confirmBatchDeleteOpen,
@@ -1716,6 +1738,7 @@ export function GalleryPage() {
               showBadges={showBadges}
               followPopup={followPopup}
               batchMode={batchMode}
+              blockedTagCount={blockedTags.length}
               revealedIds={revealedIds}
               selectedIds={selectedIds}
               inspectedId={inspected?.id ?? null}
@@ -1742,6 +1765,7 @@ export function GalleryPage() {
                   return !prev
                 })
               }}
+              onOpenBlockedTags={() => setBlockedTagsOpen(true)}
               onOpenShortcuts={() => setShortcutsOpen(true)}
               onContextMenuOpen={() => {
                 if (hoverShowTimerRef.current) {
@@ -2101,6 +2125,21 @@ export function GalleryPage() {
           }
           onDelete={() => setConfirmBatchDeleteOpen(true)}
           onClear={clearSelection}
+        />
+
+        <BlockedTagsDialog
+          open={blockedTagsOpen}
+          onOpenChange={setBlockedTagsOpen}
+          tags={blockedTags}
+          onSave={(nextTags) => {
+            if (!authUser) return
+            saveGalleryBlockedTags(authUser.id, nextTags)
+            setBlockedTagsState({ userId: authUser.id, tags: nextTags })
+            setPinned(false)
+            setInspected(null)
+            clearSelection()
+            toast.success(t('Blocked tags updated'))
+          }}
         />
 
         <GalleryShortcutsDialog

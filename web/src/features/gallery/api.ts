@@ -130,6 +130,10 @@ export async function fetchGalleryArtworks(
   if (params.ratios.length > 0) query.set('ratio', params.ratios.join(','))
   if (params.meta.length > 0) query.set('meta', params.meta.join(','))
   if (params.artists.length > 0) query.set('artist', params.artists.join(','))
+  for (const tag of params.exclude ?? []) {
+    const trimmed = tag.trim()
+    if (trimmed) query.append('exclude', trimmed)
+  }
   query.set('sort', params.sort)
   if (params.sort === 'random') query.set('salt', params.salt)
   query.set('page', String(params.page))
@@ -141,6 +145,12 @@ export async function fetchGalleryArtworks(
   )
   const payload = requireServerSuccess(res.data)
   return payload.data as GalleryArtworksResponse
+}
+
+export async function fetchGalleryArtwork(id: number): Promise<GalleryArtwork> {
+  const res = await api.get(`/api/gallery/artworks/${id}`, galleryReqConfig)
+  const payload = requireServerSuccess(res.data)
+  return payload.data as GalleryArtwork
 }
 
 export async function createGalleryCollection(input: {

@@ -139,6 +139,7 @@ type GalleryArtworkDTO struct {
 	ThumbURL            string                   `json:"thumb_url"`
 	FileURL             string                   `json:"file_url"`
 	DownloadURL         string                   `json:"download_url"`
+	DragURL             string                   `json:"drag_url"`
 	CanEdit             bool                     `json:"can_edit"`
 }
 
@@ -178,6 +179,13 @@ func toArtworkDTO(a *model.GalleryArtwork, author model.GalleryAuthorSummary, li
 	isPrivate := a.EffectiveVisibility == model.GalleryVisibilityPrivate
 	thumbURL := gallery.SignMediaURL(a.Id, "thumb", isPrivate)
 	fileURL := gallery.SignMediaURL(a.Id, "file", isPrivate)
+	if a.UpdatedAt > 0 {
+		revSep := "?"
+		if strings.Contains(fileURL, "?") {
+			revSep = "&"
+		}
+		fileURL = fmt.Sprintf("%s%sv=%d", fileURL, revSep, a.UpdatedAt)
+	}
 	downloadSep := "?"
 	if strings.Contains(fileURL, "?") {
 		downloadSep = "&"
@@ -220,6 +228,7 @@ func toArtworkDTO(a *model.GalleryArtwork, author model.GalleryAuthorSummary, li
 		ThumbURL:            thumbURL,
 		FileURL:             fileURL,
 		DownloadURL:         fileURL + downloadSep + "download=1",
+		DragURL:             gallery.SignDragFileURL(a.Id, a.OwnerId, a.EffectiveVisibility),
 		CanEdit:             viewerID > 0 && (a.OwnerId == viewerID || (isAdmin && !isPrivate)),
 	}
 }
@@ -240,6 +249,36 @@ func splitQueryList(c *gin.Context, key string) []string {
 func escapeLikeTerm(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(strings.ToLower(s))
+}
+
+func escapeLikeBang(s string) string {
+	r := strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`)
+	return r.Replace(strings.ToLower(s))
+}
+
+func parseBlockedTagParams(c *gin.Context) []string {
+	const (
+		maxBlockedTags   = 100
+		maxBlockedTagLen = 64
+	)
+	var out []string
+	seen := make(map[string]struct{})
+	for _, raw := range c.QueryArray("exclude") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || len([]rune(trimmed)) > maxBlockedTagLen {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+		if len(out) >= maxBlockedTags {
+			break
+		}
+	}
+	return out
 }
 
 func hashSortScore(id int, salt string) uint32 {
@@ -442,6 +481,7 @@ func ListGalleryArtworks(c *gin.Context) {
 	ratios := splitQueryList(c, "ratio")
 	meta := splitQueryList(c, "meta")
 	artists := splitQueryList(c, "artist")
+	blockedTags := parseBlockedTagParams(c)
 
 	q := model.BuildVisibleArtworkQuery(model.DB, viewerID)
 	switch scope {
@@ -509,6 +549,13 @@ func ListGalleryArtworks(c *gin.Context) {
 				pat, pat, pat, pat, pat, pat, pat,
 			)
 		}
+	}
+	for _, tag := range blockedTags {
+		pat := "%" + escapeLikeBang(tag) + "%"
+		q = q.Where(
+			`NOT (LOWER(COALESCE(gallery_artworks.title, '')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(gallery_artworks.prompt, '')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(gallery_artworks.artists_json, '')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(gallery_artworks.characters_json, '')) LIKE ? ESCAPE '!')`,
+			pat, pat, pat, pat,
+		)
 	}
 
 	switch sortMode {
@@ -952,7 +999,26 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 		}
 	}
 
-	origKey, err := store.PutOriginal(validated.Ext, rawBytes)
+	storedExt := validated.Ext
+	storedMime := validated.MimeType
+	if !p.StripMetadata && meta.HasMetadata {
+		switch validated.Ext {
+		case "webp":
+			if !gallery.HasStandardNovelAIWebPExif(rawBytes) {
+				if washed, washErr := gallery.InjectOfficialNovelAIWebPExif(rawBytes, validated.Width, validated.Height, meta); washErr == nil {
+					rawBytes = washed
+				}
+			}
+		case "png":
+			if !gallery.HasStandardNovelAIPNGChunks(rawBytes) {
+				if washed, washErr := gallery.EncodeOfficialNovelAIPNG(rawBytes, validated.Width, validated.Height, meta); washErr == nil {
+					rawBytes = washed
+				}
+			}
+		}
+	}
+
+	origKey, err := store.PutOriginal(storedExt, rawBytes)
 	if err != nil {
 		return uploadResultItem{Filename: displayName, Status: "error", Message: err.Error()}
 	}
@@ -1047,7 +1113,7 @@ func saveGalleryArtwork(cfg gallery.Config, store gallery.GalleryStorage, p save
 			IsR18:               p.ForceR18 || meta.AutoR18Hint,
 			Width:               validated.Width,
 			Height:              validated.Height,
-			MimeType:            validated.MimeType,
+			MimeType:            storedMime,
 			SizeBytes:           int64(len(rawBytes)),
 			ThumbBytes:          int64(len(validated.ThumbData)),
 			StorageKey:          origKey,

@@ -183,6 +183,31 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 	return db, common.DatabaseTypeSQLite, err
 }
 
+// OpenMainDBNoMigrate opens the primary database without running schema migrations,
+// intended for short-lived maintenance CLI commands running alongside the gateway.
+func OpenMainDBNoMigrate() error {
+	db, dbType, err := chooseDB("SQL_DSN", false)
+	if err != nil {
+		return err
+	}
+	common.SetMainDatabaseType(dbType)
+	if os.Getenv("LOG_SQL_DSN") == "" {
+		common.SetLogDatabaseType(dbType)
+	}
+	initCol()
+	DB = db
+	sqlDB, err := DB.DB()
+	if err != nil {
+		return err
+	}
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+		_, _ = sqlDB.Exec("PRAGMA busy_timeout = 15000;")
+	}
+	return nil
+}
+
 func InitDB() (err error) {
 	db, dbType, err := chooseDB("SQL_DSN", false)
 	if err == nil {

@@ -66,6 +66,34 @@ func VerifyShowcaseSignature(artworkID int, expRaw, sigRaw string) bool {
 	return hmac.Equal(got, expected)
 }
 
+func computeDragFileMAC(artworkID, ownerID int, effectiveVisibility string, expUnix int64) []byte {
+	mac := hmac.New(sha256.New, signingKey())
+	_, _ = fmt.Fprintf(mac, "drag-file:%d:%d:%s:%d", artworkID, ownerID, effectiveVisibility, expUnix)
+	return mac.Sum(nil)
+}
+
+func SignDragFileURL(artworkID, ownerID int, effectiveVisibility string) string {
+	exp := time.Now().Unix() + DefaultDragURLTTLSec
+	sig := hex.EncodeToString(computeDragFileMAC(artworkID, ownerID, effectiveVisibility, exp))
+	return fmt.Sprintf("/api/gallery-media/%d/file?exp=%d&sig=%s&mode=drag", artworkID, exp, sig)
+}
+
+func VerifyDragFileSignature(artworkID, ownerID int, effectiveVisibility, expRaw, sigRaw string) bool {
+	if artworkID <= 0 || expRaw == "" || sigRaw == "" {
+		return false
+	}
+	exp, err := strconv.ParseInt(expRaw, 10, 64)
+	if err != nil || exp < time.Now().Unix() {
+		return false
+	}
+	got, err := hex.DecodeString(sigRaw)
+	if err != nil || len(got) != sha256.Size {
+		return false
+	}
+	expected := computeDragFileMAC(artworkID, ownerID, effectiveVisibility, exp)
+	return hmac.Equal(got, expected)
+}
+
 func VerifyMediaSignature(artworkID int, variant, expRaw, sigRaw string) bool {
 	if artworkID <= 0 || expRaw == "" || sigRaw == "" {
 		return false

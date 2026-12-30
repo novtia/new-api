@@ -21,6 +21,7 @@ const (
 	DefaultMaxImageEdge       = 8192
 	DefaultThumbMaxEdge       = 720
 	DefaultSignedURLTTLSec    = int64(600)
+	DefaultDragURLTTLSec      = int64(300)
 	DefaultS3MaxTotalBytes    = int64(100) << 30
 	MaxCompressionRatio       = 100
 )

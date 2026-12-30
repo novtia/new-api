@@ -18,6 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 export const GALLERY_BLUR_R18_KEY = 'moyan_gallery_blur_r18'
+export const GALLERY_BLOCKED_TAGS_KEY_PREFIX = 'moyan_gallery_blocked_tags_v1:'
+export const GALLERY_MAX_BLOCKED_TAGS = 100
+export const GALLERY_MAX_BLOCKED_TAG_LENGTH = 64
 export const GALLERY_MAX_FILE_BYTES = 20 * 1024 * 1024
 export const GALLERY_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 export const GALLERY_PAGE_SIZE = 60

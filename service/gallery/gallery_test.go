@@ -20,6 +20,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -413,6 +414,265 @@ func TestSignedMediaURLVerification(t *testing.T) {
 	// Domain separation: showcase signature must never validate as media/private signature.
 	assert.False(t, VerifyMediaSignature(42, "thumb", scExp, scSig))
 	assert.False(t, VerifyMediaSignature(42, "file", scExp, scSig))
+
+	for _, vis := range []string{model.GalleryVisibilityPublic, model.GalleryVisibilityPrivate} {
+		dragURL := SignDragFileURL(42, 7, vis)
+		assert.Contains(t, dragURL, "/api/gallery-media/42/file?")
+		assert.Contains(t, dragURL, "mode=drag")
+		var dExp, dSig string
+		dParts := bytes.Split([]byte(dragURL), []byte("?"))
+		require.Len(t, dParts, 2)
+		for _, kv := range bytes.Split(dParts[1], []byte("&")) {
+			k, v, _ := bytes.Cut(kv, []byte("="))
+			if string(k) == "exp" {
+				dExp = string(v)
+			}
+			if string(k) == "sig" {
+				dSig = string(v)
+			}
+		}
+		assert.True(t, VerifyDragFileSignature(42, 7, vis, dExp, dSig))
+		assert.False(t, VerifyDragFileSignature(43, 7, vis, dExp, dSig))
+		assert.False(t, VerifyDragFileSignature(42, 8, vis, dExp, dSig))
+		otherVis := model.GalleryVisibilityPrivate
+		if vis == model.GalleryVisibilityPrivate {
+			otherVis = model.GalleryVisibilityPublic
+		}
+		assert.False(t, VerifyDragFileSignature(42, 7, otherVis, dExp, dSig))
+		assert.False(t, VerifyDragFileSignature(42, 7, vis, "1000", dSig))
+		// Domain separation: drag signature must never validate as media or showcase signature.
+		assert.False(t, VerifyMediaSignature(42, "file", dExp, dSig))
+		assert.False(t, VerifyShowcaseSignature(42, dExp, dSig))
+	}
+}
+
+func TestEncodeOfficialNovelAIPNGAndRoundTrip(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 24, 16))
+	for y := range 16 {
+		for x := range 24 {
+			img.Set(x, y, color.RGBA{R: 120, G: 80, B: 200, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 90}))
+
+	steps := 28
+	scale := 6.0
+	cfgRescale := 0.25
+	meta := ParsedMetadata{
+		Model:         "nai-diffusion-5-full",
+		Steps:         &steps,
+		Scale:         &scale,
+		CfgRescale:    &cfgRescale,
+		Sampler:       "k_euler_ancestral",
+		NoiseSchedule: "karras",
+		Seed:          "2720535293",
+		Prompt:        "artist:nixeu, 1girl, 光影",
+		Undesired:     "lowres, worst quality",
+		Characters: []model.GalleryCharacter{
+			{Name: "Character 1", Pos: "0.20, 0.70", Prompt: "hair bun, white dress"},
+		},
+		HasMetadata: true,
+	}
+
+	assert.False(t, HasStandardNovelAIPNGChunks(jpgBuf.Bytes()))
+	missingSoftwarePNG := makeSamplePNGWithText(t, 16, 16, [][2]string{
+		{"Source", "NovelAI Diffusion V5"},
+		{"Description", "1girl"},
+		{"Comment", `{"prompt":"1girl","steps":28}`},
+	})
+	assert.False(t, HasStandardNovelAIPNGChunks(missingSoftwarePNG))
+	assert.Equal(t, "画风尝试 P16.png", ReplaceExtensionWithPNG("画风尝试 P16.webp"))
+
+	encoded, err := EncodeOfficialNovelAIPNG(jpgBuf.Bytes(), 24, 16, meta)
+	require.NoError(t, err)
+	assert.True(t, HasStandardNovelAIPNGChunks(encoded))
+
+	// Valid PNG decodable with standard library and CRC-checked chunks.
+	decodedImg, err := png.Decode(bytes.NewReader(encoded))
+	require.NoError(t, err)
+	assert.Equal(t, 24, decodedImg.Bounds().Dx())
+	assert.Equal(t, 16, decodedImg.Bounds().Dy())
+
+	texts := parsePNGTextChunks(encoded)
+	assert.Equal(t, "NovelAI", texts["Software"])
+	assert.Equal(t, "NovelAI Diffusion V5", texts["Source"])
+	assert.Equal(t, "AI generated image", texts["Title"])
+	assert.Equal(t, meta.Prompt, texts["Description"])
+	assert.True(t, isASCII(texts["Comment"]))
+
+	parsed := ParseImageMetadata(encoded, "out.png")
+	assert.True(t, parsed.HasMetadata)
+	assert.Equal(t, "nai-diffusion-5-full", parsed.Model)
+	require.NotNil(t, parsed.Steps)
+	assert.Equal(t, 28, *parsed.Steps)
+	require.NotNil(t, parsed.Scale)
+	assert.Equal(t, 6.0, *parsed.Scale)
+	require.NotNil(t, parsed.CfgRescale)
+	assert.Equal(t, 0.25, *parsed.CfgRescale)
+	assert.Equal(t, "k_euler_ancestral", parsed.Sampler)
+	assert.Equal(t, "karras", parsed.NoiseSchedule)
+	assert.Equal(t, "2720535293", parsed.Seed)
+	assert.Equal(t, meta.Prompt, parsed.Prompt)
+	assert.Equal(t, meta.Undesired, parsed.Undesired)
+	require.Len(t, parsed.Characters, 1)
+	assert.Equal(t, "0.20, 0.70", parsed.Characters[0].Pos)
+	assert.Equal(t, "hair bun, white dress", parsed.Characters[0].Prompt)
+
+	// Existing PNG without standard chunks keeps identical pixels after metadata injection.
+	var plainPNGBuf bytes.Buffer
+	require.NoError(t, png.Encode(&plainPNGBuf, img))
+	assert.False(t, HasStandardNovelAIPNGChunks(plainPNGBuf.Bytes()))
+	injected, err := EncodeOfficialNovelAIPNG(plainPNGBuf.Bytes(), 24, 16, meta)
+	require.NoError(t, err)
+	assert.True(t, HasStandardNovelAIPNGChunks(injected))
+	injImg, err := png.Decode(bytes.NewReader(injected))
+	require.NoError(t, err)
+	assert.Equal(t, img.RGBAAt(5, 5), injImg.At(5, 5))
+}
+
+func TestInjectOfficialNovelAIWebPExifAndRoundTrip(t *testing.T) {
+	// Minimal valid 1x1 lossless WebP (VP8L) without VP8X or EXIF chunks.
+	vp8lData := []byte{
+		0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x50, 0xfd, 0x01, 0x08, 0xfe, 0x01, 0x00, 0x00,
+	}
+	var base bytes.Buffer
+	base.WriteString("RIFF")
+	var sz [4]byte
+	binary.LittleEndian.PutUint32(sz[:], uint32(4+8+len(vp8lData)))
+	base.Write(sz[:])
+	base.WriteString("WEBPVP8L")
+	binary.LittleEndian.PutUint32(sz[:], uint32(len(vp8lData)))
+	base.Write(sz[:])
+	base.Write(vp8lData)
+
+	assert.False(t, HasStandardNovelAIWebPExif(base.Bytes()))
+
+	steps := 28
+	scale := 6.0
+	meta := ParsedMetadata{
+		Model:         "nai-diffusion-5-full",
+		Steps:         &steps,
+		Scale:         &scale,
+		Sampler:       "k_euler_ancestral",
+		NoiseSchedule: "karras",
+		Seed:          "2720535293",
+		Prompt:        "artist:nixeu, 1girl, 光影",
+		Undesired:     "lowres",
+		Characters: []model.GalleryCharacter{
+			{Name: "Character 1", Pos: "0.30, 0.70", Prompt: "hair bun"},
+		},
+		HasMetadata: true,
+	}
+
+	washed, err := InjectOfficialNovelAIWebPExif(base.Bytes(), 526, 768, meta)
+	require.NoError(t, err)
+	assert.True(t, HasStandardNovelAIWebPExif(washed))
+
+	// VP8L pixel chunk is untouched byte-for-byte.
+	chunks, err := parseWebPChunks(washed)
+	require.NoError(t, err)
+	require.Equal(t, "VP8X", chunks[0].id)
+	assert.NotZero(t, chunks[0].data[0]&webpVP8XFlagEXIF)
+	var gotVP8L []byte
+	for _, ch := range chunks {
+		if ch.id == "VP8L" {
+			gotVP8L = ch.data
+		}
+	}
+	assert.Equal(t, vp8lData, gotVP8L)
+
+	// Verify exact novelai.net ExifReader UserComment outer envelope contract:
+	// Software.includes("NovelAI"), Source, Title, Description, and stringified Comment JSON.
+	exifBytes := extractWebPExif(washed)
+	require.NotEmpty(t, exifBytes)
+	ifdOff := int(binary.LittleEndian.Uint32(exifBytes[4:8]))
+	subOff, ok := readExifSubIFDOffset(exifBytes, binary.LittleEndian, ifdOff)
+	require.True(t, ok)
+	ucRaw := readExifTagASCII(exifBytes, binary.LittleEndian, subOff, 0x9286)
+	require.True(t, isASCII(ucRaw))
+	require.Contains(t, ucRaw, exifASCIIMagic)
+	var envelope novelAIWebPUserCommentEnvelope
+	require.NoError(t, common.Unmarshal([]byte(ucRaw[len(exifASCIIMagic):]), &envelope))
+	assert.Equal(t, "NovelAI", envelope.Software)
+	assert.Equal(t, "NovelAI Diffusion V5", envelope.Source)
+	assert.Equal(t, "AI generated image", envelope.Title)
+	assert.Equal(t, meta.Prompt, envelope.Description)
+	var inner map[string]any
+	require.NoError(t, common.Unmarshal([]byte(envelope.Comment), &inner))
+	assert.Equal(t, meta.Prompt, inner["prompt"])
+	assert.Equal(t, float64(526), inner["width"])
+	assert.Equal(t, float64(768), inner["height"])
+
+	// Re-parsing through ParseImageMetadata restores all fields cleanly.
+	parsed := ParseImageMetadata(washed, "sample.webp")
+	assert.True(t, parsed.HasMetadata)
+	assert.Equal(t, "nai-diffusion-5-full", parsed.Model)
+	require.NotNil(t, parsed.Steps)
+	assert.Equal(t, 28, *parsed.Steps)
+	assert.Equal(t, "2720535293", parsed.Seed)
+	assert.Equal(t, meta.Prompt, parsed.Prompt)
+	assert.Equal(t, meta.Undesired, parsed.Undesired)
+	require.Len(t, parsed.Characters, 1)
+	assert.Equal(t, "0.30, 0.70", parsed.Characters[0].Pos)
+	assert.Equal(t, "hair bun", parsed.Characters[0].Prompt)
+
+	// Unwrapped inner-JSON UserComment (even with VP8X flag + Software TIFF tag, matching the old wash format)
+	// must be rejected by HasStandardNovelAIWebPExif so novelai.net-incompatible WebPs get upgraded automatically.
+	oldInnerUC := append([]byte(exifASCIIMagic), []byte(envelope.Comment)...)
+	var oldData bytes.Buffer
+	oldDoc := []byte("AI generated image\x00")
+	oldDesc := []byte("1girl\x00")
+	oldSW := []byte("NovelAI Diffusion V5\x00")
+	const oldDataStart = 8 + (2 + 4*12 + 4) + (2 + 1*12 + 4)
+	putOld := func(b []byte) uint32 {
+		off := uint32(oldDataStart + oldData.Len())
+		oldData.Write(b)
+		if oldData.Len()%2 == 1 {
+			oldData.WriteByte(0)
+		}
+		return off
+	}
+	oldDocOff := putOld(oldDoc)
+	oldDescOff := putOld(oldDesc)
+	oldSWOff := putOld(oldSW)
+	oldUCOff := putOld(oldInnerUC)
+	var oldTIFF bytes.Buffer
+	oldTIFF.WriteString("II")
+	oldTIFF.Write([]byte{42, 0, 8, 0, 0, 0})
+	oldTIFF.Write([]byte{4, 0})
+	writeTIFFEntry(&oldTIFF, 0x010D, 2, uint32(len(oldDoc)), oldDocOff)
+	writeTIFFEntry(&oldTIFF, 0x010E, 2, uint32(len(oldDesc)), oldDescOff)
+	writeTIFFEntry(&oldTIFF, 0x0131, 2, uint32(len(oldSW)), oldSWOff)
+	writeTIFFEntry(&oldTIFF, 0x8769, 4, 1, 62)
+	oldTIFF.Write([]byte{0, 0, 0, 0})
+	oldTIFF.Write([]byte{1, 0})
+	writeTIFFEntry(&oldTIFF, 0x9286, 7, uint32(len(oldInnerUC)), oldUCOff)
+	oldTIFF.Write([]byte{0, 0, 0, 0})
+	oldTIFF.Write(oldData.Bytes())
+	var oldWebP bytes.Buffer
+	oldWebP.WriteString("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00")
+	oldWebP.Write([]byte{webpVP8XFlagEXIF, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	oldWebP.WriteString("VP8L")
+	binary.LittleEndian.PutUint32(sz[:], uint32(len(vp8lData)))
+	oldWebP.Write(sz[:])
+	oldWebP.Write(vp8lData)
+	oldWebP.WriteString("EXIF")
+	binary.LittleEndian.PutUint32(sz[:], uint32(oldTIFF.Len()))
+	oldWebP.Write(sz[:])
+	oldWebP.Write(oldTIFF.Bytes())
+	if oldTIFF.Len()%2 == 1 {
+		oldWebP.WriteByte(0)
+	}
+	oldBytes := oldWebP.Bytes()
+	binary.LittleEndian.PutUint32(oldBytes[4:8], uint32(len(oldBytes)-8))
+	assert.False(t, HasStandardNovelAIWebPExif(oldBytes))
+
+	// Empty prompt stores TIFF ImageDescription inline without crashing or breaking offsets.
+	emptyPromptMeta := ParsedMetadata{Model: "nai-diffusion-5-full", Seed: "1", Prompt: "", HasMetadata: true}
+	emptyWashed, err := InjectOfficialNovelAIWebPExif(base.Bytes(), 10, 10, emptyPromptMeta)
+	require.NoError(t, err)
+	assert.True(t, HasStandardNovelAIWebPExif(emptyWashed))
 }
 
 func TestCachedThumbServesLocalCopyAndGridSize(t *testing.T) {

@@ -69,12 +69,17 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { fetchGalleryArtwork } from '../api'
 import { GALLERY_SORT_OPTIONS } from '../constants'
 import {
   computeBentoMasonryLayout,
   computeJustifiedRows,
   resolveColumnCount,
 } from '../lib/bento-layout'
+import {
+  applyArtworkDragData,
+  isDragUrlExpiringSoon,
+} from '../lib/drag-data'
 import { buildArtworkMetaJson, formatAspectRatio } from '../lib/format'
 import type { GalleryReadingProgress } from '../lib/reading-progress'
 import type {
@@ -122,6 +127,7 @@ interface GalleryCanvasProps {
   showBadges: boolean
   followPopup: boolean
   batchMode: boolean
+  blockedTagCount: number
   revealedIds: Set<number>
   selectedIds: Set<number>
   inspectedId: number | null
@@ -137,6 +143,7 @@ interface GalleryCanvasProps {
   onToggleBadges: () => void
   onToggleFollowPopup: () => void
   onToggleBatchMode: () => void
+  onOpenBlockedTags: () => void
   onOpenShortcuts: () => void
   onContextMenuOpen: () => void
   onHoverStart: (artwork: GalleryArtwork, rect: DOMRect) => void
@@ -211,6 +218,65 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
     id: number
     before: boolean
   } | null>(null)
+  const [warmFullIds, setWarmFullIds] = useState<number[]>([])
+  const [loadedFullUrls, setLoadedFullUrls] = useState<Set<string>>(
+    () => new Set()
+  )
+  const freshDragUrlsRef = useRef<Map<number, string>>(new Map())
+  const inFlightDragRefreshRef = useRef<Set<number>>(new Set())
+  const dragRefreshTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  const promoteWarmFullId = useCallback((id: number) => {
+    setWarmFullIds((prev) => {
+      if (prev[0] === id) return prev
+      return [id, ...prev.filter((item) => item !== id)].slice(0, 8)
+    })
+  }, [])
+
+  const markFullUrlLoaded = useCallback((url: string) => {
+    if (!url) return
+    setLoadedFullUrls((prev) => {
+      if (prev.has(url)) return prev
+      const next = new Set(prev)
+      if (next.size >= 64) {
+        const oldest = next.values().next().value
+        if (oldest !== undefined) next.delete(oldest)
+      }
+      next.add(url)
+      return next
+    })
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (dragRefreshTimerRef.current != null) {
+        window.clearTimeout(dragRefreshTimerRef.current)
+        dragRefreshTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const ensureFreshDragUrl = useCallback((art: GalleryArtwork) => {
+    const current = freshDragUrlsRef.current.get(art.id) ?? art.drag_url
+    if (!isDragUrlExpiringSoon(current, 60)) return
+    if (inFlightDragRefreshRef.current.has(art.id)) return
+    inFlightDragRefreshRef.current.add(art.id)
+    void fetchGalleryArtwork(art.id)
+      .then((fresh) => {
+        if (mountedRef.current && fresh.drag_url) {
+          freshDragUrlsRef.current.set(art.id, fresh.drag_url)
+        }
+      })
+      .catch(() => {
+        // Keep the existing drag_url / file_url fallback if refresh fails.
+      })
+      .finally(() => {
+        inFlightDragRefreshRef.current.delete(art.id)
+      })
+  }, [])
 
   const totalPages = Math.max(
     1,
@@ -706,6 +772,14 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
     )
     const showCheckIndicator = props.batchMode || isSelected
     const gridThumbUrl = `${art.thumb_url}${art.thumb_url.includes('?') ? '&' : '?'}s=grid`
+    const shouldMountFull =
+      warmFullIds.includes(art.id) || draggingId === art.id
+    const isFullReady =
+      !isBlurred && shouldMountFull && loadedFullUrls.has(art.file_url)
+    const canDragThumbFallback =
+      !isBlurred && !art.has_metadata && !isFullReady
+    const useArticleDrag =
+      isBlurred || (!isFullReady && !canDragThumbFallback)
 
     return (
       <ContextMenu
@@ -719,7 +793,7 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
             <article
               data-artwork-id={art.id}
               tabIndex={0}
-              draggable
+              draggable={useArticleDrag}
               aria-label={art.is_r18 ? `${art.title} (R18)` : art.title}
               aria-selected={props.batchMode ? isSelected : undefined}
               style={{
@@ -729,6 +803,16 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
               }}
               onPointerEnter={(event) => {
                 if (event.pointerType === 'touch') return
+                if (dragRefreshTimerRef.current != null) {
+                  window.clearTimeout(dragRefreshTimerRef.current)
+                }
+                dragRefreshTimerRef.current = window.setTimeout(() => {
+                  dragRefreshTimerRef.current = null
+                  if (!isBlurred) {
+                    ensureFreshDragUrl(art)
+                  }
+                  promoteWarmFullId(art.id)
+                }, 15)
                 props.onHoverStart(
                   art,
                   event.currentTarget.getBoundingClientRect()
@@ -736,7 +820,18 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
               }}
               onPointerLeave={(event) => {
                 if (event.pointerType === 'touch') return
+                if (dragRefreshTimerRef.current != null) {
+                  window.clearTimeout(dragRefreshTimerRef.current)
+                  dragRefreshTimerRef.current = null
+                }
                 props.onHoverEnd()
+              }}
+              onPointerDown={(event) => {
+                if (event.pointerType === 'touch') return
+                if (!isBlurred) {
+                  ensureFreshDragUrl(art)
+                }
+                promoteWarmFullId(art.id)
               }}
               onClick={(event) => {
                 props.onCardClick(
@@ -770,10 +865,19 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
               }}
               onDragStart={(event) => {
                 setDraggingId(art.id)
-                event.dataTransfer.effectAllowed = 'move'
                 event.dataTransfer.setData(
                   'application/x-nai-card-id',
                   String(art.id)
+                )
+                if (isBlurred) {
+                  event.dataTransfer.effectAllowed = 'move'
+                  return
+                }
+                applyArtworkDragData(
+                  event.dataTransfer,
+                  art,
+                  freshDragUrlsRef.current.get(art.id),
+                  'copyMove'
                 )
               }}
               onDragEnd={() => {
@@ -818,15 +922,43 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
             srcSet={`${gridThumbUrl} 360w, ${art.thumb_url} 720w`}
             sizes={`${Math.max(1, Math.round(width))}px`}
             alt={art.title}
+            draggable={canDragThumbFallback}
             loading='lazy'
             decoding='async'
             className={cn(
-              'pointer-events-none block size-full object-cover transition-transform duration-300',
+              'block size-full object-cover transition-transform duration-300',
               isBlurred
-                ? 'scale-110 blur-[22px] saturate-[0.86]'
+                ? 'pointer-events-none scale-110 blur-[22px] saturate-[0.86]'
                 : 'group-hover:scale-[1.012]'
             )}
           />
+
+          {shouldMountFull ? (
+            <img
+              ref={(node) => {
+                if (
+                  node &&
+                  node.complete &&
+                  node.naturalWidth > 0 &&
+                  !loadedFullUrls.has(art.file_url)
+                ) {
+                  markFullUrlLoaded(art.file_url)
+                }
+              }}
+              src={art.file_url}
+              alt=''
+              aria-hidden='true'
+              draggable={isFullReady}
+              data-gallery-full-drag='true'
+              onLoad={() => markFullUrlLoaded(art.file_url)}
+              className={cn(
+                'absolute inset-0 block size-full object-cover transition-transform duration-300',
+                isFullReady
+                  ? 'opacity-100 group-hover:scale-[1.012]'
+                  : 'pointer-events-none opacity-0'
+              )}
+            />
+          ) : null}
 
           {isBlurred ? (
             <div className='pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/20 text-white/95'>
@@ -1321,6 +1453,14 @@ export function GalleryCanvas(props: GalleryCanvasProps) {
                 />
               </DropdownMenuItem>
               <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={props.onOpenBlockedTags}>
+                <span className='flex-1'>{t('Blocked tags')}</span>
+                {props.blockedTagCount > 0 ? (
+                  <span className='font-mono text-[11px] text-muted-foreground'>
+                    {formatNumber(props.blockedTagCount, locale)}
+                  </span>
+                ) : null}
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={props.onOpenShortcuts}>
                 <span className='flex-1'>{t('Keyboard shortcuts')}</span>
                 <span className='font-mono text-[11px] text-muted-foreground'>

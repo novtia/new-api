@@ -40,6 +40,7 @@ export function buildGalleryProgressKey(params: {
   ratios: string[]
   meta: string[]
   artists: string[]
+  blockedTags?: string[]
   sort: GallerySortMode
 }): string | null {
   if (params.sort === 'random') return null
@@ -52,6 +53,14 @@ export function buildGalleryProgressKey(params: {
     [...params.meta].sort().join(','),
     [...params.artists].sort().join(','),
   ]
+  const excluded = [...(params.blockedTags ?? [])]
+    .map((tag) => tag.trim().toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join(',')
+  if (excluded) {
+    parts.push(`ex:${excluded}`)
+  }
   return parts.join('|')
 }
 

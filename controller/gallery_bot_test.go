@@ -10,9 +10,11 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -362,4 +364,308 @@ func TestGalleryBotAuthCheckAndIngest(t *testing.T) {
 	assert.Equal(t, int64(1735600000), aliceArt.CreatedAt)
 	assert.True(t, aliceArt.IsR18)
 	assert.Equal(t, cols[0].Id, *aliceArt.GalleryId)
+}
+
+func TestListGalleryArtworksExcludeTags(t *testing.T) {
+	r, db := setupGalleryBotTest(t)
+	r.GET("/api/gallery/artworks", func(c *gin.Context) {
+		c.Set(galleryUserIDContextKey, 1)
+		ListGalleryArtworks(c)
+	})
+
+	now := common.GetTimestamp()
+	seed := []model.GalleryArtwork{
+		{
+			OwnerId:             1,
+			Title:               "Clean sky",
+			OriginalFilename:    "clean.png",
+			Visibility:          model.GalleryVisibilityPublic,
+			EffectiveVisibility: model.GalleryVisibilityPublic,
+			Width:               832,
+			Height:              1216,
+			MimeType:            "image/png",
+			StorageKey:          "k-clean",
+			Sha256:              strings.Repeat("1", 64),
+			Prompt:              "1girl, blue sky, sunlight",
+			Undesired:           "nsfw, furry, gore",
+			ArtistsJSON:         `["alice"]`,
+			CharactersJSON:      `[{"name":"c1","prompt":"white dress"}]`,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		},
+		{
+			OwnerId:             1,
+			Title:               "Prompt match",
+			OriginalFilename:    "prompt.png",
+			Visibility:          model.GalleryVisibilityPublic,
+			EffectiveVisibility: model.GalleryVisibilityPublic,
+			Width:               832,
+			Height:              1216,
+			MimeType:            "image/png",
+			StorageKey:          "k-prompt",
+			Sha256:              strings.Repeat("2", 64),
+			Prompt:              "1girl, 1.2::NSFW::, night",
+			ArtistsJSON:         `["bob"]`,
+			CharactersJSON:      `[]`,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		},
+		{
+			OwnerId:             1,
+			Title:               "Char match",
+			OriginalFilename:    "char.png",
+			Visibility:          model.GalleryVisibilityPublic,
+			EffectiveVisibility: model.GalleryVisibilityPublic,
+			Width:               832,
+			Height:              1216,
+			MimeType:            "image/png",
+			StorageKey:          "k-char",
+			Sha256:              strings.Repeat("3", 64),
+			Prompt:              "1boy, castle",
+			ArtistsJSON:         `[]`,
+			CharactersJSON:      `[{"name":"hero","prompt":"furry ears, cape"}]`,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		},
+		{
+			OwnerId:             1,
+			Title:               "Artist match",
+			OriginalFilename:    "artist.png",
+			Visibility:          model.GalleryVisibilityPublic,
+			EffectiveVisibility: model.GalleryVisibilityPublic,
+			Width:               832,
+			Height:              1216,
+			MimeType:            "image/png",
+			StorageKey:          "k-artist",
+			Sha256:              strings.Repeat("4", 64),
+			Prompt:              "landscape",
+			ArtistsJSON:         `["BannedArtist"]`,
+			CharactersJSON:      `[]`,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		},
+		{
+			OwnerId:             1,
+			Title:               "Special GORE_100%! tag",
+			OriginalFilename:    "special.png",
+			Visibility:          model.GalleryVisibilityPublic,
+			EffectiveVisibility: model.GalleryVisibilityPublic,
+			Width:               832,
+			Height:              1216,
+			MimeType:            "image/png",
+			StorageKey:          "k-special",
+			Sha256:              strings.Repeat("5", 64),
+			Prompt:              "dark room",
+			ArtistsJSON:         `[]`,
+			CharactersJSON:      `[]`,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		},
+		{
+			OwnerId:             1,
+			Title:               "Null fields",
+			OriginalFilename:    "null.png",
+			Visibility:          model.GalleryVisibilityPublic,
+			EffectiveVisibility: model.GalleryVisibilityPublic,
+			Width:               832,
+			Height:              1216,
+			MimeType:            "image/png",
+			StorageKey:          "k-null",
+			Sha256:              strings.Repeat("6", 64),
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		},
+	}
+	for i := range seed {
+		require.NoError(t, db.Create(&seed[i]).Error)
+	}
+	require.NoError(t, db.Exec("UPDATE gallery_artworks SET prompt = NULL, artists_json = NULL, characters_json = NULL WHERE storage_key = ?", "k-null").Error)
+
+	queryTitles := func(target string) ([]string, int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Items []struct {
+					Title string `json:"title"`
+				} `json:"items"`
+				Total int `json:"total"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		require.True(t, resp.Success)
+		titles := make([]string, 0, len(resp.Data.Items))
+		for _, item := range resp.Data.Items {
+			titles = append(titles, item.Title)
+		}
+		return titles, resp.Data.Total
+	}
+
+	// Case-insensitive filtering across prompt, characters_json, artists_json, and title
+	// keeps undesired-only matches and NULL-column rows.
+	titles, total := queryTitles("/api/gallery/artworks?exclude=nsfw&exclude=furry&exclude=bannedartist&exclude=gore_100%25!&exclude=NSFW")
+	assert.Equal(t, 2, total)
+	assert.ElementsMatch(t, []string{"Clean sky", "Null fields"}, titles)
+
+	// LIKE wildcards are escaped literally so "100%" does not match "1000" and "_" does not match arbitrary characters.
+	titles, total = queryTitles("/api/gallery/artworks?exclude=goreX100%25!")
+	assert.Equal(t, 6, total)
+	assert.Len(t, titles, 6)
+
+	// Combine with artist filter (in-memory pagination branch) to ensure exclude applies consistently.
+	titles, total = queryTitles("/api/gallery/artworks?artist=alice&exclude=furry")
+	assert.Equal(t, 1, total)
+	assert.Equal(t, []string{"Clean sky"}, titles)
+}
+
+func makeTestWebPWithExifUserComment(t *testing.T, commentJSON string) []byte {
+	t.Helper()
+	// Valid 1x1 lossless WebP (VP8L) carrying an old non-standard EXIF chunk.
+	// Header: 1x1, no alpha, version 0, valid Huffman stream decoding a single black pixel.
+	vp8lData := []byte{
+		0x2f, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0xfe, 0x07, 0x00,
+	}
+	uc := append([]byte("ASCII\x00\x00\x00"), []byte(commentJSON)...)
+	var tiff bytes.Buffer
+	tiff.WriteString("MM")
+	var u16 [2]byte
+	var u32 [4]byte
+	binary.BigEndian.PutUint16(u16[:], 42)
+	tiff.Write(u16[:])
+	binary.BigEndian.PutUint32(u32[:], 8)
+	tiff.Write(u32[:])
+	binary.BigEndian.PutUint16(u16[:], 1)
+	tiff.Write(u16[:])
+	binary.BigEndian.PutUint16(u16[:], 0x9286)
+	tiff.Write(u16[:])
+	binary.BigEndian.PutUint16(u16[:], 7)
+	tiff.Write(u16[:])
+	binary.BigEndian.PutUint32(u32[:], uint32(len(uc)))
+	tiff.Write(u32[:])
+	binary.BigEndian.PutUint32(u32[:], 26)
+	tiff.Write(u32[:])
+	binary.BigEndian.PutUint32(u32[:], 0)
+	tiff.Write(u32[:])
+	tiff.Write(uc)
+
+	var body bytes.Buffer
+	body.WriteString("WEBPVP8L")
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(vp8lData)))
+	body.Write(u32[:])
+	body.Write(vp8lData)
+	body.WriteString("EXIF")
+	binary.LittleEndian.PutUint32(u32[:], uint32(tiff.Len()))
+	body.Write(u32[:])
+	body.Write(tiff.Bytes())
+	if tiff.Len()%2 == 1 {
+		body.WriteByte(0)
+	}
+
+	var out bytes.Buffer
+	out.WriteString("RIFF")
+	binary.LittleEndian.PutUint32(u32[:], uint32(body.Len()))
+	out.Write(u32[:])
+	out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+func TestSaveGalleryArtworkWashesWebPExifInPlace(t *testing.T) {
+	_, db := setupGalleryBotTest(t)
+	user, err := model.UpsertGalleryDiscordUser(db, "423456789012345678", "alice", "Alice", "")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	store, err := gallery.NewLocalDiskStorage(dir)
+	require.NoError(t, err)
+	cfg := gallery.Config{
+		StorageDir:         dir,
+		PrivateQuotaBytes:  1 << 30,
+		MaxTotalBytes:      10 << 30,
+		SafetyReserveBytes: 0,
+		MaxFileBytes:       20 << 20,
+		MaxImagePixels:     40_000_000,
+		MaxImageEdge:       8192,
+	}
+
+	webpBytes := makeTestWebPWithExifUserComment(t, `{"Source":"NovelAI Diffusion V5","Comment":"{\"prompt\":\"1girl, sunlit\",\"uc\":\"lowres\",\"steps\":28,\"scale\":6,\"sampler\":\"k_euler_ancestral\",\"noise_schedule\":\"karras\",\"seed\":555666}"}`)
+	require.False(t, gallery.HasStandardNovelAIWebPExif(webpBytes))
+
+	res := saveGalleryArtwork(cfg, store, saveArtworkParams{
+		UserID:     user.Id,
+		Filename:   "sample.webp",
+		Visibility: model.GalleryVisibilityPublic,
+		Dedup:      true,
+		Data:       webpBytes,
+	})
+	require.Equal(t, "created", res.Status)
+
+	var saved model.GalleryArtwork
+	require.NoError(t, db.Where("id = ?", res.Artwork.Id).Take(&saved).Error)
+	assert.Equal(t, "image/webp", saved.MimeType)
+	assert.Equal(t, "sample.webp", saved.OriginalFilename)
+	assert.True(t, strings.HasSuffix(saved.StorageKey, ".webp"))
+	assert.Equal(t, "555666", saved.Seed)
+
+	rc, _, _, err := store.OpenOriginal(context.Background(), saved.StorageKey)
+	require.NoError(t, err)
+	defer rc.Close()
+	storedBytes, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	assert.True(t, gallery.HasStandardNovelAIWebPExif(storedBytes))
+
+	// Re-uploading the original WebP bytes still hits SHA-256 deduplication.
+	dupRes := saveGalleryArtwork(cfg, store, saveArtworkParams{
+		UserID:     user.Id,
+		Filename:   "sample.webp",
+		Visibility: model.GalleryVisibilityPublic,
+		Dedup:      true,
+		Data:       webpBytes,
+	})
+	assert.Equal(t, "dup", dupRes.Status)
+
+	// Backfill washes a legacy non-standard WebP in place idempotently without bloating to PNG.
+	legacyKey, err := store.PutOriginal("webp", webpBytes)
+	require.NoError(t, err)
+	legacySteps := 28
+	legacyArt := model.GalleryArtwork{
+		OwnerId:             user.Id,
+		Title:               "Legacy WebP",
+		OriginalFilename:    "legacy.webp",
+		Visibility:          model.GalleryVisibilityPublic,
+		EffectiveVisibility: model.GalleryVisibilityPublic,
+		Width:               1,
+		Height:              1,
+		MimeType:            "image/webp",
+		SizeBytes:           int64(len(webpBytes)),
+		StorageKey:          legacyKey,
+		Sha256:              strings.Repeat("d", 64),
+		Model:               "nai-diffusion-5-full",
+		Steps:               &legacySteps,
+		Seed:                "777888",
+		Prompt:              "1girl, park",
+		HasMetadata:         true,
+		CreatedAt:           common.GetTimestamp(),
+		UpdatedAt:           common.GetTimestamp(),
+	}
+	require.NoError(t, db.Create(&legacyArt).Error)
+
+	status, _, _, err := normalizeOneGalleryArtwork(context.Background(), store, legacyArt.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "converted", status)
+
+	var after model.GalleryArtwork
+	require.NoError(t, db.Where("id = ?", legacyArt.Id).Take(&after).Error)
+	assert.Equal(t, "image/webp", after.MimeType)
+	assert.Equal(t, "legacy.webp", after.OriginalFilename)
+	assert.Equal(t, strings.Repeat("d", 64), after.Sha256)
+	assert.True(t, strings.HasSuffix(after.StorageKey, ".webp"))
+	_, _, _, oldErr := store.OpenOriginal(context.Background(), legacyKey)
+	assert.ErrorIs(t, oldErr, os.ErrNotExist)
+
+	status2, _, _, err := normalizeOneGalleryArtwork(context.Background(), store, legacyArt.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "skipped_official", status2)
 }

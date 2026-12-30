@@ -24,6 +24,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GallerySideTools } from '../components/gallery-side-tools'
 import {
+  GALLERY_MAX_BLOCKED_TAG_LENGTH,
+  GALLERY_MAX_BLOCKED_TAGS,
+} from '../constants'
+import {
+  loadGalleryBlockedTags,
+  mergeBlockedTags,
+  parseBlockedTagInput,
+  saveGalleryBlockedTags,
+} from '../lib/blocked-tags'
+import { isDragUrlExpiringSoon } from '../lib/drag-data'
+import {
   buildGalleryProgressKey,
   loadGalleryReadingProgress,
   saveGalleryReadingProgress,
@@ -142,5 +153,110 @@ describe('GallerySideTools and reading progress', () => {
 
     await user.click(screen.getByRole('button', { name: 'Back to top' }))
     expect(onBackToTop).toHaveBeenCalledTimes(1)
+  })
+
+  it('normalizes, validates, and persists per-user blocked tags and isolates progress keys', () => {
+    const baseKey = buildGalleryProgressKey({
+      scope: 'all',
+      q: '',
+      models: [],
+      ratios: [],
+      meta: [],
+      artists: [],
+      sort: 'custom',
+    })
+    expect(
+      buildGalleryProgressKey({
+        scope: 'all',
+        q: '',
+        models: [],
+        ratios: [],
+        meta: [],
+        artists: [],
+        blockedTags: [],
+        sort: 'custom',
+      })
+    ).toBe(baseKey)
+
+    const kA = buildGalleryProgressKey({
+      scope: 'all',
+      q: '',
+      models: [],
+      ratios: [],
+      meta: [],
+      artists: [],
+      blockedTags: ['Furry', 'nsfw'],
+      sort: 'custom',
+    })
+    const kB = buildGalleryProgressKey({
+      scope: 'all',
+      q: '',
+      models: [],
+      ratios: [],
+      meta: [],
+      artists: [],
+      blockedTags: ['NSFW', 'furry'],
+      sort: 'custom',
+    })
+    expect(kA).toBe(kB)
+    expect(kA).not.toBe(baseKey)
+
+    expect(parseBlockedTagInput(' nsfw, gore，furry\nblood\r\n ')).toEqual([
+      'nsfw',
+      'gore',
+      'furry',
+      'blood',
+    ])
+
+    const tooLong = 'a'.repeat(GALLERY_MAX_BLOCKED_TAG_LENGTH + 1)
+    const merged = mergeBlockedTags(
+      ['NSFW'],
+      ['nsfw', 'gore', tooLong, 'furry']
+    )
+    expect(merged).toEqual({
+      tags: ['NSFW', 'gore', 'furry'],
+      added: 2,
+      duplicates: 1,
+      tooLong: 1,
+      overflow: 0,
+    })
+
+    const fullList = Array.from(
+      { length: GALLERY_MAX_BLOCKED_TAGS },
+      (_, i) => `t${i}`
+    )
+    const overflowed = mergeBlockedTags(fullList, ['extra'])
+    expect(overflowed.tags).toHaveLength(GALLERY_MAX_BLOCKED_TAGS)
+    expect(overflowed.overflow).toBe(1)
+
+    saveGalleryBlockedTags(7, ['NSFW', 'nsfw', 'gore'])
+    expect(loadGalleryBlockedTags(7)).toEqual(['NSFW', 'gore'])
+    expect(loadGalleryBlockedTags(8)).toEqual([])
+
+    window.localStorage.setItem('moyan_gallery_blocked_tags_v1:9', '{bad-json')
+    expect(loadGalleryBlockedTags(9)).toEqual([])
+
+    saveGalleryBlockedTags(7, [])
+    expect(
+      window.localStorage.getItem('moyan_gallery_blocked_tags_v1:7')
+    ).toBeNull()
+  })
+
+  it('detects missing, invalid, and soon-to-expire signed drag URLs', () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    expect(isDragUrlExpiringSoon(undefined)).toBe(true)
+    expect(isDragUrlExpiringSoon('/api/gallery-media/1/file')).toBe(true)
+    expect(
+      isDragUrlExpiringSoon(
+        `/api/gallery-media/1/file?exp=${nowSec + 20}&sig=abc&mode=drag`,
+        60
+      )
+    ).toBe(true)
+    expect(
+      isDragUrlExpiringSoon(
+        `/api/gallery-media/1/file?exp=${nowSec + 240}&sig=abc&mode=drag`,
+        60
+      )
+    ).toBe(false)
   })
 })

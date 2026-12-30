@@ -109,6 +109,7 @@ const mockArtworks = [
     thumb_url: '/api/gallery-media/1/thumb',
     file_url: '/api/gallery-media/1/file',
     download_url: '/api/gallery-media/1/file?download=1',
+    drag_url: '/api/gallery-media/1/file?exp=9999999999&sig=stale1&mode=drag',
     can_edit: true,
   },
   {
@@ -149,6 +150,7 @@ const mockArtworks = [
     thumb_url: '/api/gallery-media/2/thumb',
     file_url: '/api/gallery-media/2/file',
     download_url: '/api/gallery-media/2/file?download=1',
+    drag_url: '/api/gallery-media/2/file?exp=9999999999&sig=stale2&mode=drag',
     can_edit: true,
   },
 ]
@@ -241,6 +243,30 @@ describe('GalleryPage', () => {
           data: { success: true, data: [{ name: 'ciloranko', count: 1 }] },
         })
       }
+      if (url === '/api/gallery/artworks/1') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[0],
+              drag_url:
+                '/api/gallery-media/1/file?exp=9999999999&sig=fresh1&mode=drag',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/artworks/2') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[1],
+              drag_url:
+                '/api/gallery-media/2/file?exp=9999999999&sig=fresh2&mode=drag',
+            },
+          },
+        })
+      }
       if (url.startsWith('/api/gallery/artworks')) {
         return Promise.resolve({
           data: {
@@ -282,29 +308,150 @@ describe('GalleryPage', () => {
       await user.click(sidebarToggle)
       expect(sidebarToggle).toHaveAttribute('aria-pressed', 'true')
 
-      // R18 card starts blurred and reveals on first click, then opens lightbox on second click.
+      // R18 card starts blurred: img is non-draggable and dragging card only exposes internal move ID.
       const card = screen.getByLabelText('Moonlit Conservatory (R18)')
+      const cardImg = within(card).getByRole('img', {
+        name: 'Moonlit Conservatory',
+      })
+      expect(card).toHaveAttribute('draggable', 'true')
+      expect(cardImg).toHaveAttribute('draggable', 'false')
       expect(screen.getByText('Click to reveal')).toBeInTheDocument()
+      const blurredData = new Map<string, string>()
+      const blurredTransfer = {
+        effectAllowed: 'none',
+        setData: vi.fn((type: string, value: string) => {
+          blurredData.set(type, value)
+        }),
+      }
+      fireEvent.dragStart(card, { dataTransfer: blurredTransfer })
+      expect(blurredTransfer.effectAllowed).toBe('move')
+      expect(blurredData.get('application/x-nai-card-id')).toBe('1')
+      expect(blurredData.has('text/uri-list')).toBe(false)
+      expect(blurredData.has('DownloadURL')).toBe(false)
+      fireEvent.dragEnd(card)
 
+      // Reveals on first click: stripped JPEG thumbnail stays non-draggable so a fast first drag
+      // before the 2MB original finishes loading exposes drag_url (not the metadata-less thumbnail).
       await user.click(card)
       await waitFor(() =>
         expect(screen.queryByText('Click to reveal')).not.toBeInTheDocument()
       )
+      expect(cardImg).toHaveAttribute('draggable', 'false')
+      expect(card).toHaveAttribute('draggable', 'true')
 
+      const fastFirstDragData = new Map<string, string>()
+      const fastFirstTransfer = {
+        effectAllowed: 'none',
+        setData: vi.fn((type: string, value: string) => {
+          fastFirstDragData.set(type, value)
+        }),
+      }
+      fireEvent.dragStart(card, { dataTransfer: fastFirstTransfer })
+      const expectedGridDragUrl = `${window.location.origin}/api/gallery-media/1/file?exp=9999999999&sig=stale1&mode=drag`
+      expect(fastFirstTransfer.effectAllowed).toBe('copyMove')
+      expect(fastFirstDragData.get('text/uri-list')).toBe(expectedGridDragUrl)
+      expect(fastFirstDragData.has('DownloadURL')).toBe(false)
+      fireEvent.dragEnd(card)
+
+      // Pressing/hovering a revealed grid card mounts the original file <img> layer; once loaded,
+      // the full-res <img> takes over native dragging while <article> and thumbnail stay non-draggable.
+      fireEvent.pointerDown(card)
+      const fullCardImg = await waitFor(() => {
+        const el = card.querySelector('img[data-gallery-full-drag="true"]')
+        if (!el) throw new Error('full-res drag image not mounted')
+        return el
+      })
+      expect(fullCardImg).toHaveAttribute('src', '/api/gallery-media/1/file')
+      fireEvent.load(fullCardImg)
+      await waitFor(() =>
+        expect(fullCardImg).toHaveAttribute('draggable', 'true')
+      )
+      expect(card).toHaveAttribute('draggable', 'false')
+      expect(cardImg).toHaveAttribute('draggable', 'false')
+
+      const gridData = new Map<string, string>()
+      const gridTransfer = {
+        effectAllowed: 'none',
+        setData: vi.fn((type: string, value: string) => {
+          gridData.set(type, value)
+        }),
+      }
+      fireEvent.dragStart(fullCardImg, { dataTransfer: gridTransfer })
+      expect(gridTransfer.effectAllowed).toBe('copyMove')
+      expect(gridData.get('application/x-nai-card-id')).toBe('1')
+      expect(gridData.get('text/uri-list')).toBe(expectedGridDragUrl)
+      expect(gridData.get('text/plain')).toBe(expectedGridDragUrl)
+      expect(gridData.get('text/html')).toBe(
+        `<img src="${expectedGridDragUrl.replaceAll('&', '&amp;')}" alt="Moonlit Conservatory">`
+      )
+      expect(gridData.has('DownloadURL')).toBe(false)
+      fireEvent.dragEnd(fullCardImg)
+
+      // Leaving and re-entering the warmed card preserves the loaded original drag layer without unmounting.
+      fireEvent.pointerLeave(card)
+      fireEvent.pointerEnter(card)
+      expect(
+        card.querySelector('img[data-gallery-full-drag="true"]')
+      ).toHaveAttribute('draggable', 'true')
+      expect(cardImg).toHaveAttribute('draggable', 'false')
+
+      // Second click opens lightbox.
       await user.click(card)
       const dialog = await screen.findByRole('dialog', {
         name: 'Artwork preview',
       })
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      expect(document.body.style.overflow).toBe('hidden')
+      expect(document.body.style.overscrollBehavior).toBe('none')
       expect(within(dialog).getByText('moyan')).toBeInTheDocument()
       expect(within(dialog).getByText('ciloranko')).toBeInTheDocument()
       expect(within(dialog).queryByText(/#/)).not.toBeInTheDocument()
 
-      // Lightbox preview images are non-draggable and internal/lightbox drags do not trigger upload overlay.
+      // Stepping to the next artwork keeps background scrolling locked.
+      await user.keyboard('{ArrowRight}')
+      expect(
+        await within(dialog).findByText('Dawn Observatory')
+      ).toBeInTheDocument()
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      expect(document.body.style.overflow).toBe('hidden')
+      await user.keyboard('{ArrowLeft}')
+      expect(
+        await within(dialog).findByText('Moonlit Conservatory')
+      ).toBeInTheDocument()
+
+      // Lightbox keeps images non-draggable until the full-resolution image loads,
+      // then enables original-file dragging with DownloadURL without triggering upload overlay.
       const dialogImgs = dialog.querySelectorAll('img')
       expect(dialogImgs.length).toBeGreaterThan(0)
       for (const img of dialogImgs) {
         expect(img).toHaveAttribute('draggable', 'false')
       }
+      const fullImg = within(dialog).getByRole('img', {
+        name: 'Moonlit Conservatory',
+      })
+      fireEvent.load(fullImg)
+      await waitFor(() =>
+        expect(fullImg).toHaveAttribute('draggable', 'true')
+      )
+      const transferred = new Map<string, string>()
+      const dragTransfer = {
+        effectAllowed: 'none',
+        setData: vi.fn((type: string, value: string) => {
+          transferred.set(type, value)
+        }),
+      }
+      const expectedAbsDragUrl = `${window.location.origin}/api/gallery-media/1/file?exp=9999999999&sig=fresh1&mode=drag`
+      await waitFor(() => {
+        transferred.clear()
+        fireEvent.dragStart(fullImg, { dataTransfer: dragTransfer })
+        expect(transferred.get('text/uri-list')).toBe(expectedAbsDragUrl)
+      })
+      expect(dragTransfer.effectAllowed).toBe('copy')
+      expect(transferred.get('text/plain')).toBe(expectedAbsDragUrl)
+      expect(transferred.get('text/html')).toBe(
+        `<img src="${expectedAbsDragUrl.replaceAll('&', '&amp;')}" alt="Moonlit Conservatory">`
+      )
+      expect(transferred.has('DownloadURL')).toBe(false)
       fireEvent.dragEnter(window, { dataTransfer: { types: ['Files'] } })
       expect(
         screen.queryByText('Drop files to upload to Community Gallery')
@@ -327,8 +474,14 @@ describe('GalleryPage', () => {
         )
       )
 
-      // Toggle Blur R18 persists to localStorage.
+      // Toggle Blur R18 persists to localStorage and closing lightbox restores background scroll.
       await user.keyboard('{Escape}')
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      )
+      expect(document.documentElement.style.overflow).toBe('')
+      expect(document.body.style.overflow).toBe('')
+      expect(document.body.style.overscrollBehavior).toBe('')
       await user.click(screen.getByRole('button', { name: 'Blur R18' }))
       expect(window.localStorage.getItem('moyan_gallery_blur_r18')).toBe(
         'false'
@@ -534,6 +687,30 @@ describe('GalleryPage', () => {
       if (url === '/api/gallery/artists') {
         return Promise.resolve({ data: { success: true, data: [] } })
       }
+      if (url === '/api/gallery/artworks/1') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[0],
+              drag_url:
+                '/api/gallery-media/1/file?exp=9999999999&sig=fresh1&mode=drag',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/artworks/2') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[1],
+              drag_url:
+                '/api/gallery-media/2/file?exp=9999999999&sig=fresh2&mode=drag',
+            },
+          },
+        })
+      }
       if (url.startsWith('/api/gallery/artworks')) {
         const parsed = new URL(url, 'https://moyan.ink')
         const scope = parsed.searchParams.get('scope') ?? 'all'
@@ -736,6 +913,30 @@ describe('GalleryPage', () => {
       if (url === '/api/gallery/artists') {
         return Promise.resolve({ data: { success: true, data: [] } })
       }
+      if (url === '/api/gallery/artworks/1') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[0],
+              drag_url:
+                '/api/gallery-media/1/file?exp=9999999999&sig=fresh1&mode=drag',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/artworks/2') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[1],
+              drag_url:
+                '/api/gallery-media/2/file?exp=9999999999&sig=fresh2&mode=drag',
+            },
+          },
+        })
+      }
       if (url.startsWith('/api/gallery/artworks')) {
         return Promise.resolve({
           data: {
@@ -898,6 +1099,30 @@ describe('GalleryPage', () => {
       if (url === '/api/gallery/artists') {
         return Promise.resolve({ data: { success: true, data: [] } })
       }
+      if (url === '/api/gallery/artworks/1') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[0],
+              drag_url:
+                '/api/gallery-media/1/file?exp=9999999999&sig=fresh1&mode=drag',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/artworks/2') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[1],
+              drag_url:
+                '/api/gallery-media/2/file?exp=9999999999&sig=fresh2&mode=drag',
+            },
+          },
+        })
+      }
       if (url.startsWith('/api/gallery/artworks')) {
         const parsed = new URL(url, 'http://localhost')
         const page = Number(parsed.searchParams.get('page') ?? '1')
@@ -961,5 +1186,219 @@ describe('GalleryPage', () => {
     )
     expect(await screen.findByLabelText('Art 1 (R18)')).toBeInTheDocument()
     scrollToSpy.mockRestore()
+  })
+
+  it('manages blocked tags from the display menu, persists per user, and sends exclude params', async () => {
+    const requestedExcludes: string[][] = []
+    vi.spyOn(api, 'get').mockImplementation((url: string) => {
+      if (url === '/api/gallery/auth/me') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              user: {
+                id: 7,
+                discord_id: '123456789012345678',
+                username: 'moyan_dc',
+                display_name: 'moyan',
+                avatar_url: '',
+                is_admin: false,
+              },
+              discord_available: true,
+              turnstile_enabled: false,
+              turnstile_site_key: '',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/quota') {
+        return Promise.resolve({ data: { success: true, data: mockQuota } })
+      }
+      if (url === '/api/gallery/collections') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], counts: { all: 2, fav: 0, recent: 2 } },
+          },
+        })
+      }
+      if (url === '/api/gallery/artists') {
+        return Promise.resolve({ data: { success: true, data: [] } })
+      }
+      if (url === '/api/gallery/artworks/1') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[0],
+              drag_url:
+                '/api/gallery-media/1/file?exp=9999999999&sig=fresh1&mode=drag',
+            },
+          },
+        })
+      }
+      if (url === '/api/gallery/artworks/2') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...mockArtworks[1],
+              drag_url:
+                '/api/gallery-media/2/file?exp=9999999999&sig=fresh2&mode=drag',
+            },
+          },
+        })
+      }
+      if (url.startsWith('/api/gallery/artworks')) {
+        const parsed = new URL(url, 'https://moyan.ink')
+        requestedExcludes.push(parsed.searchParams.getAll('exclude'))
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: mockArtworks, total: 2, page: 1, page_size: 60 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`unexpected GET ${url}`))
+    })
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <GalleryPage />
+        </ThemeProvider>
+      </QueryClientProvider>
+    )
+
+    expect(
+      await screen.findByLabelText('Moonlit Conservatory (R18)')
+    ).toBeInTheDocument()
+
+    // Open display menu and launch Blocked tags dialog.
+    await user.click(
+      screen.getByRole('button', { name: 'More display options' })
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Blocked tags' })
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Manage blocked tags',
+    })
+    expect(within(dialog).getByText('No blocked tags')).toBeInTheDocument()
+
+    const input = within(dialog).getByLabelText('Blocked tags')
+    await user.type(input, 'NSFW')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+    expect(within(dialog).getByText('NSFW')).toBeInTheDocument()
+
+    // Case-insensitive duplicate shows inline feedback without adding a second badge.
+    await user.type(input, 'nsfw')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+    expect(
+      within(dialog).getByText('Tag is already blocked')
+    ).toBeInTheDocument()
+
+    // Paste multiple comma / fullwidth-comma / newline separated tags.
+    await user.click(input)
+    await user.paste('furry, gore，blood\n')
+    expect(within(dialog).getByText('furry')).toBeInTheDocument()
+    expect(within(dialog).getByText('gore')).toBeInTheDocument()
+    expect(within(dialog).getByText('blood')).toBeInTheDocument()
+    expect(within(dialog).getByText('4 blocked')).toBeInTheDocument()
+
+    // Oversized pending input blocks saving until corrected.
+    await user.type(input, 'x'.repeat(65))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(
+      within(dialog).getByText('Tags must be 64 characters or fewer')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('dialog', { name: 'Manage blocked tags' })
+    ).toBeInTheDocument()
+
+    await user.clear(input)
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+
+    expect(
+      JSON.parse(
+        window.localStorage.getItem('moyan_gallery_blocked_tags_v1:7') ?? '[]'
+      )
+    ).toEqual(['NSFW', 'furry', 'gore', 'blood'])
+    await waitFor(() =>
+      expect(requestedExcludes).toContainEqual([
+        'NSFW',
+        'furry',
+        'gore',
+        'blood',
+      ])
+    )
+
+    // Display menu shows the active blocked tag count next to the item.
+    await user.click(
+      screen.getByRole('button', { name: 'More display options' })
+    )
+    const blockedMenuItem = await screen.findByRole('menuitem', {
+      name: /Blocked tags/,
+    })
+    expect(within(blockedMenuItem).getByText('4')).toBeInTheDocument()
+
+    // Canceling after Clear all keeps saved tags unchanged.
+    await user.click(blockedMenuItem)
+    const reopen1 = await screen.findByRole('dialog', {
+      name: 'Manage blocked tags',
+    })
+    await user.click(within(reopen1).getByRole('button', { name: 'Clear all' }))
+    expect(within(reopen1).getByText('No blocked tags')).toBeInTheDocument()
+    await user.click(within(reopen1).getByRole('button', { name: 'Cancel' }))
+    expect(
+      JSON.parse(
+        window.localStorage.getItem('moyan_gallery_blocked_tags_v1:7') ?? '[]'
+      )
+    ).toEqual(['NSFW', 'furry', 'gore', 'blood'])
+
+    // Removing a single tag and saving updates both storage and query params.
+    await user.click(
+      screen.getByRole('button', { name: 'More display options' })
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: /Blocked tags/ })
+    )
+    const reopen2 = await screen.findByRole('dialog', {
+      name: 'Manage blocked tags',
+    })
+    await user.click(
+      within(reopen2).getByRole('button', { name: 'Remove gore' })
+    )
+    await user.click(within(reopen2).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(
+        JSON.parse(
+          window.localStorage.getItem('moyan_gallery_blocked_tags_v1:7') ?? '[]'
+        )
+      ).toEqual(['NSFW', 'furry', 'blood'])
+    )
+    await waitFor(() =>
+      expect(requestedExcludes).toContainEqual(['NSFW', 'furry', 'blood'])
+    )
+
+    // Clearing search filters must NOT erase blocked tags.
+    const filterButton = screen.getAllByRole('button', { name: 'Filters' })[0]
+    if (!filterButton) throw new Error('missing Filters button')
+    await user.click(filterButton)
+    await user.click(
+      await screen.findByRole('button', { name: 'Clear filters' })
+    )
+    expect(
+      JSON.parse(
+        window.localStorage.getItem('moyan_gallery_blocked_tags_v1:7') ?? '[]'
+      )
+    ).toEqual(['NSFW', 'furry', 'blood'])
   })
 })

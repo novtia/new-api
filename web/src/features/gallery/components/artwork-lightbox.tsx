@@ -25,12 +25,15 @@ import { Button } from '@/components/ui/button'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { cn } from '@/lib/utils'
 
+import { fetchGalleryArtwork } from '../api'
+import { applyArtworkDragData } from '../lib/drag-data'
 import { buildArtworkMetaJson } from '../lib/format'
 import type { GalleryArtwork, GalleryCollection } from '../types'
 import { ArtworkAuthorHeader, MetadataSpecBody } from './metadata-spec-sheet'
 
 const OPEN_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
 const CLOSE_EASE = 'cubic-bezier(0.4, 0, 0.2, 1)'
+const DRAG_URL_REFRESH_MS = 4 * 60 * 1000
 
 function fitLightboxMediaBox(
   naturalW: number,
@@ -112,10 +115,69 @@ export function ArtworkLightbox(props: ArtworkLightboxProps) {
   const closingRef = useRef(false)
   const closeTimerRef = useRef<number | null>(null)
   const [loadedSrc, setLoadedSrc] = useState<string>('')
+  const [refreshedDrag, setRefreshedDrag] = useState<{
+    id: number
+    url: string
+  } | null>(null)
 
   const fullLoaded = art != null && loadedSrc === art.file_url
+  const canDragOriginal = art != null && !props.isBlurred && fullLoaded
+  const canDragPendingUrl = art != null && !props.isBlurred && !fullLoaded
+  const activeDragUrl =
+    (refreshedDrag?.id === artId ? refreshedDrag.url : art?.drag_url) ||
+    art?.file_url ||
+    ''
   const artWidth = art?.width ?? 0
   const artHeight = art?.height ?? 0
+  const isOpen = artId != null
+
+  // Refresh the short-lived signed drag_url on open and periodically while the
+  // lightbox stays open so dragging into other web apps never hits an expired signature.
+  useEffect(() => {
+    if (artId == null) return
+    let cancelled = false
+    const refresh = () => {
+      void fetchGalleryArtwork(artId)
+        .then((fresh) => {
+          if (cancelled || !fresh.drag_url) return
+          setRefreshedDrag({ id: artId, url: fresh.drag_url })
+        })
+        .catch(() => {
+          // Keep using the drag_url already present on the artwork item.
+        })
+    }
+    refresh()
+    const timer = window.setInterval(refresh, DRAG_URL_REFRESH_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [artId])
+
+  // Lock background page scroll while the lightbox is open (and keep it locked
+  // continuously when stepping between artworks) without disturbing scrollY.
+  useLayoutEffect(() => {
+    if (!isOpen) return
+    const html = document.documentElement
+    const body = document.body
+    const prevHtmlOverflow = html.style.overflow
+    const prevBodyOverflow = body.style.overflow
+    const prevBodyOverscroll = body.style.overscrollBehavior
+    const prevBodyPaddingRight = body.style.paddingRight
+    const scrollbarWidth = window.innerWidth - html.clientWidth
+    html.style.overflow = 'hidden'
+    body.style.overflow = 'hidden'
+    body.style.overscrollBehavior = 'none'
+    if (scrollbarWidth > 0) {
+      body.style.paddingRight = `${scrollbarWidth}px`
+    }
+    return () => {
+      html.style.overflow = prevHtmlOverflow
+      body.style.overflow = prevBodyOverflow
+      body.style.overscrollBehavior = prevBodyOverscroll
+      body.style.paddingRight = prevBodyPaddingRight
+    }
+  }, [isOpen])
 
   useEffect(() => {
     return () => {
@@ -394,7 +456,27 @@ export function ArtworkLightbox(props: ArtworkLightboxProps) {
             if (event.target === event.currentTarget) requestClose()
           }}
         >
-          <div ref={mediaRef} className='gal-lb-media group select-none'>
+          <div
+            ref={mediaRef}
+            draggable={canDragPendingUrl}
+            onDragStart={(event) => {
+              if (event.target !== event.currentTarget) return
+              if (!canDragPendingUrl || !art) {
+                event.preventDefault()
+                return
+              }
+              applyArtworkDragData(
+                event.dataTransfer,
+                art,
+                activeDragUrl,
+                'copy'
+              )
+            }}
+            className={cn(
+              'gal-lb-media group select-none',
+              canDragPendingUrl && 'cursor-grab active:cursor-grabbing'
+            )}
+          >
             {art.thumb_url && !fullLoaded ? (
               <img
                 src={art.thumb_url}
@@ -410,12 +492,25 @@ export function ArtworkLightbox(props: ArtworkLightboxProps) {
             <img
               src={art.file_url}
               alt={art.title}
-              draggable={false}
+              draggable={canDragOriginal}
               onLoad={() => setLoadedSrc(art.file_url)}
+              onDragStart={(event) => {
+                if (!canDragOriginal) {
+                  event.preventDefault()
+                  return
+                }
+                applyArtworkDragData(
+                  event.dataTransfer,
+                  art,
+                  activeDragUrl,
+                  'copy'
+                )
+              }}
               className={cn(
                 'size-full object-contain select-none transition-[filter,opacity] duration-200',
                 !fullLoaded && art.thumb_url && 'absolute inset-0 opacity-0',
-                props.isBlurred && 'scale-[1.06] blur-[28px] saturate-[0.85]'
+                props.isBlurred && 'scale-[1.06] blur-[28px] saturate-[0.85]',
+                canDragOriginal && 'cursor-grab active:cursor-grabbing'
               )}
             />
 
@@ -497,7 +592,7 @@ export function ArtworkLightbox(props: ArtworkLightboxProps) {
             }
           />
 
-          <div className='min-h-0 flex-initial overflow-y-auto px-4 py-3'>
+          <div className='min-h-0 flex-initial overflow-y-auto overscroll-contain px-4 py-3'>
             <MetadataSpecBody
               artwork={art}
               collection={props.collection}
