@@ -16,26 +16,69 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
 import { ApiKeysProvider } from './components/api-keys-provider'
 import { ApiKeysTable } from './components/api-keys-table'
+import { NovelAIUpstreamBalanceCard } from './components/novelai-upstream-balance-card'
+import type { TokenKeyKind } from './types'
+
+const route = getRouteApi('/_authenticated/keys/')
 
 export function ApiKeys() {
   const { t } = useTranslation()
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
+  const userRole = useAuthStore((state) => state.auth.user?.role ?? 0)
+  const isAdmin = userRole >= ROLE.ADMIN
+  const activeKind: TokenKeyKind =
+    search.kind === 'novelai' ? 'novelai' : 'llm'
+
+  const handleKindChange = (value: string | number | null) => {
+    const nextKind: TokenKeyKind = value === 'novelai' ? 'novelai' : 'llm'
+    if (nextKind === activeKind) return
+    navigate({
+      search: (prev) => ({
+        ...prev,
+        kind: nextKind,
+        page: 1,
+        status: [],
+        filter: '',
+        token: '',
+      }),
+    })
+  }
+
   return (
-    <ApiKeysProvider>
+    <ApiKeysProvider activeKind={activeKind} onKeyKindChange={handleKindChange}>
       <SectionPageLayout fixedContent>
         <SectionPageLayout.Title>{t('API Keys')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <ApiKeysPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <ApiKeysTable />
+          <Tabs
+            value={activeKind}
+            onValueChange={handleKindChange}
+            className='mb-4'
+          >
+            <TabsList>
+              <TabsTrigger value='llm'>{t('LLM Keys')}</TabsTrigger>
+              <TabsTrigger value='novelai'>{t('NovelAI Keys')}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {activeKind === 'novelai' && isAdmin ? (
+            <NovelAIUpstreamBalanceCard />
+          ) : null}
+          <ApiKeysTable kind={activeKind} />
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

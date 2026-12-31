@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { ApiKey } from '../../types'
@@ -292,6 +293,8 @@ describe('API key expiry across editing sessions', () => {
         id: 1,
         name: 'expiring',
         key: '',
+        key_kind: 'llm',
+        key_prefix: 'sk-',
         status: 1,
         remain_quota: 0,
         used_quota: 0,
@@ -427,8 +430,8 @@ describe('API keys mutate drawer user quota query switch', () => {
   })
 })
 
-describe('API keys mutate drawer NovelAI percentage quota display', () => {
-  test('uses percentage preview without USD or Anlas labels for novelai group keys', async () => {
+describe('API keys mutate drawer NovelAI isolation and percentage quota display', () => {
+  test('uses percentage preview and locks group/type for novelai kind keys', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
     const getFixture = apiClient.get
@@ -454,7 +457,7 @@ describe('API keys mutate drawer NovelAI percentage quota display', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
-          <ApiKeysProvider>
+          <ApiKeysProvider activeKind='novelai'>
             <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
           </ApiKeysProvider>
         </I18nextProvider>
@@ -462,7 +465,12 @@ describe('API keys mutate drawer NovelAI percentage quota display', () => {
     )
     await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
 
-    selectComboboxOption(getControlByLabel('Group'), 'NovelAI group')
+    expect(getControlByLabel('Group')).toHaveValue('novelai')
+    expect(getControlByLabel('Group')).toBeDisabled()
+    expect(screen.getByLabelText('Key Type')).toHaveTextContent(
+      'NovelAI (nai-)'
+    )
+
     fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
 
     expect(getControlByLabel('Quota')).toBeInTheDocument()
@@ -471,5 +479,96 @@ describe('API keys mutate drawer NovelAI percentage quota display', () => {
     fireEvent.click(findButton('Advanced Settings', true))
     fireEvent.click(await screen.findByRole('switch', { name: 'Public key' }))
     expect(document.body.textContent).toContain('100%')
+
+    changeInput(getControlByLabel('Name'), 'nai-pool-key')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.key_kind).toBe('novelai')
+    expect(createdPayloads[0]?.group).toBe('novelai')
+    expect(createdPayloads[0]?.public_pool_type).toBe('novelai')
+  })
+
+  test('disables save and keeps novelai group instead of falling back to default when missing', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider activeKind='novelai'>
+            <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'The novelai group is not configured or unavailable for your account.'
+        )
+      ).toBeInTheDocument()
+    )
+    expect(getControlByLabel('Group')).toHaveValue('novelai')
+    expect(findButton('Save changes', true)).toBeDisabled()
+  })
+
+  test('lets users switch key type to NovelAI while creating from the LLM tab', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    const onKeyKindChange = vi.fn()
+    installApiFixtures(createdPayloads)
+    const getFixture = apiClient.get
+    vi.spyOn(apiClient, 'get').mockImplementation((url) => {
+      if (url === '/api/user/self/groups') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              auto: { desc: 'Automatic routing', ratio: 'auto' },
+              default: { desc: 'Standard access', ratio: 1 },
+              novelai: { desc: 'NovelAI group', ratio: 1 },
+            },
+          },
+        })
+      }
+      return getFixture(url)
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider activeKind='llm' onKeyKindChange={onKeyKindChange}>
+            <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+
+    const user = userEvent.setup()
+    changeInput(getControlByLabel('Name'), 'switched-nai')
+    await user.click(screen.getByLabelText('Key Type'))
+    await user.click(
+      await screen.findByRole('option', { name: 'NovelAI (nai-)' })
+    )
+
+    expect(getControlByLabel('Name')).toHaveValue('switched-nai')
+    await waitFor(() =>
+      expect(getControlByLabel('Group')).toHaveValue('novelai')
+    )
+    expect(getControlByLabel('Group')).toBeDisabled()
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.key_kind).toBe('novelai')
+    expect(createdPayloads[0]?.group).toBe('novelai')
+    expect(onKeyKindChange).toHaveBeenCalledWith('novelai')
   })
 })

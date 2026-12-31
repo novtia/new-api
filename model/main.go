@@ -420,6 +420,9 @@ func migrateDB() error {
 	if err := migratePublicKeyClaimPoolType(DB); err != nil {
 		return err
 	}
+	if err := migrateTokenKeyKind(DB); err != nil {
+		return err
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}

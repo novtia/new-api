@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -186,7 +187,7 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 			invalid = invalid || queryInvalid
 		}
 		if !present {
-			TokenAuth()(c)
+			tokenAuth(true, model.TokenKeyKindLLM)(c)
 			return
 		}
 

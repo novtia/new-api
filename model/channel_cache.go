@@ -352,3 +352,39 @@ func GetEnabledChannelsByGroupAndType(group string, channelType int) ([]*Channel
 	})
 	return channels, nil
 }
+
+// GetEnabledChannelsByType returns all enabled channels of channelType ordered
+// by priority descending, weight descending, and id ascending.
+func GetEnabledChannelsByType(channelType int) ([]*Channel, error) {
+	if !common.MemoryCacheEnabled {
+		var channels []*Channel
+		err := DB.Where("type = ? AND status = ?", channelType, common.ChannelStatusEnabled).
+			Order("COALESCE(priority, 0) DESC, COALESCE(weight, 0) DESC, id ASC").
+			Find(&channels).Error
+		if err != nil {
+			return nil, err
+		}
+		return channels, nil
+	}
+
+	channelSyncLock.RLock()
+	defer channelSyncLock.RUnlock()
+
+	channels := make([]*Channel, 0)
+	for _, channel := range channelsIDM {
+		if channel == nil || channel.Status != common.ChannelStatusEnabled || channel.Type != channelType {
+			continue
+		}
+		channels = append(channels, channel)
+	}
+	slices.SortFunc(channels, func(a, b *Channel) int {
+		if c := cmp.Compare(b.GetPriority(), a.GetPriority()); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.GetWeight(), a.GetWeight()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Id, b.Id)
+	})
+	return channels, nil
+}

@@ -7,15 +7,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/golang-jwt/jwt/v5"
@@ -533,4 +537,162 @@ func TestApplyWebSocketSubprotocolAuthorizationReadsRepeatedHeaders(t *testing.T
 
 	assert.True(t, applyWebSocketSubprotocolAuthorization(header))
 	assert.Equal(t, "Bearer sk-later-field", header.Get("Authorization"))
+}
+
+func TestParseAndEnforceTokenKeyPrefixAndKind(t *testing.T) {
+	originalDB := model.DB
+	originalLogDB := model.LOG_DB
+	originalIsMaster := common.IsMasterNode
+	originalRedis := common.RedisEnabled
+	originalSQLitePath := common.SQLitePath
+	originalMainType := common.MainDatabaseType()
+	originalLogType := common.LogDatabaseType()
+	originalSQLDSN, hadSQLDSN := os.LookupEnv("SQL_DSN")
+	origUsable := setting.UserUsableGroups2JSONString()
+	origRatios := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		if model.DB != nil && model.DB != originalDB {
+			if sqlDB, err := model.DB.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		}
+		model.DB = originalDB
+		model.LOG_DB = originalLogDB
+		common.IsMasterNode = originalIsMaster
+		common.RedisEnabled = originalRedis
+		common.SQLitePath = originalSQLitePath
+		common.SetDatabaseTypes(originalMainType, originalLogType)
+		if hadSQLDSN {
+			_ = os.Setenv("SQL_DSN", originalSQLDSN)
+		} else {
+			_ = os.Unsetenv("SQL_DSN")
+		}
+		_ = setting.UpdateUserUsableGroupsByJSONString(origUsable)
+		_ = ratio_setting.UpdateGroupRatioByJSONString(origRatios)
+	})
+	common.IsMasterNode = false
+	common.RedisEnabled = false
+	common.SQLitePath = fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, os.Setenv("SQL_DSN", "local"))
+	require.NoError(t, model.InitDB())
+	model.LOG_DB = model.DB
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Option{}))
+	require.NoError(t, i18n.Init())
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","novelai":"NovelAI"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"novelai":1}`))
+	gin.SetMode(gin.TestMode)
+
+	user := &model.User{
+		Username: "prefix-user",
+		Status:   common.UserStatusEnabled,
+		Group:    "default",
+		Quota:    100000,
+	}
+	require.NoError(t, model.DB.Create(user).Error)
+
+	llmTok := &model.Token{
+		UserId:         user.Id,
+		Key:            "llmbare1234567890",
+		KeyKind:        model.TokenKeyKindLLM,
+		KeyPrefix:      model.TokenKeyPrefixLLM,
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+	}
+	naiTok := &model.Token{
+		UserId:         user.Id,
+		Key:            "naibare1234567890",
+		KeyKind:        model.TokenKeyKindNovelAI,
+		KeyPrefix:      model.TokenKeyPrefixNovelAI,
+		Group:          "novelai",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+	}
+	legacyNaiTok := &model.Token{
+		UserId:         user.Id,
+		Key:            "oldnai1234567890",
+		KeyKind:        model.TokenKeyKindNovelAI,
+		KeyPrefix:      model.TokenKeyPrefixLLM,
+		Group:          "novelai",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+	}
+	require.NoError(t, model.DB.Create(llmTok).Error)
+	require.NoError(t, model.DB.Create(naiTok).Error)
+	require.NoError(t, model.DB.Create(legacyNaiTok).Error)
+
+	for _, tc := range []struct {
+		raw        string
+		wantBare   string
+		wantPrefix string
+		wantParts  []string
+	}{
+		{"Bearer nai-abc123", "abc123", "nai-", []string{"abc123"}},
+		{"Bearer nai-abc123-7", "abc123", "nai-", []string{"abc123", "7"}},
+		{"Bearer sk-abc123", "abc123", "sk-", []string{"abc123"}},
+		{"Bearer sk-nai-abc123", "nai", "sk-", []string{"nai", "abc123"}},
+		{"Bearer NAI-abc123", "NAI", "", []string{"NAI", "abc123"}},
+		{"Bearer nai-", "", "nai-", []string{""}},
+		{"Bearer sk-", "", "sk-", []string{""}},
+	} {
+		bare, prefix, parts := parsePresentedTokenKey(tc.raw)
+		assert.Equal(t, tc.wantBare, bare, tc.raw)
+		assert.Equal(t, tc.wantPrefix, prefix, tc.raw)
+		assert.Equal(t, tc.wantParts, parts, tc.raw)
+	}
+
+	assert.True(t, presentedPrefixAllowed("sk-", llmTok))
+	assert.True(t, presentedPrefixAllowed("", llmTok))
+	assert.False(t, presentedPrefixAllowed("nai-", llmTok))
+	assert.True(t, presentedPrefixAllowed("nai-", naiTok))
+	assert.False(t, presentedPrefixAllowed("sk-", naiTok))
+	assert.False(t, presentedPrefixAllowed("", naiTok))
+	assert.True(t, presentedPrefixAllowed("sk-", legacyNaiTok))
+	assert.False(t, presentedPrefixAllowed("nai-", legacyNaiTok))
+
+	r := gin.New()
+	r.GET("/readonly", TokenAuthReadOnly(), func(c *gin.Context) {
+		c.String(http.StatusOK, "%s:%s", c.GetString("token_key"), common.GetContextKeyString(c, constant.ContextKeyTokenKeyKind))
+	})
+	r.GET("/llm", TokenAuth(), RequireTokenKind(model.TokenKeyKindLLM), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	r.GET("/nai", TokenAuth(), RequireTokenKind(model.TokenKeyKindNovelAI), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		path   string
+		auth   string
+		status int
+		body   string
+	}{
+		{"readonly empty nai prefix rejected", "/readonly", "Bearer nai-", http.StatusUnauthorized, ""},
+		{"readonly empty sk prefix rejected", "/readonly", "Bearer sk-", http.StatusUnauthorized, ""},
+		{"readonly forged prefix rejected", "/readonly", "Bearer sk-" + naiTok.Key, http.StatusUnauthorized, ""},
+		{"readonly nai key ok", "/readonly", "Bearer nai-" + naiTok.Key, http.StatusOK, naiTok.Key + ":novelai"},
+		{"llm route allows llm key", "/llm", "Bearer sk-" + llmTok.Key, http.StatusOK, ""},
+		{"llm route blocks nai key", "/llm", "Bearer nai-" + naiTok.Key, http.StatusForbidden, ""},
+		{"llm route blocks legacy sk nai key", "/llm", "Bearer sk-" + legacyNaiTok.Key, http.StatusForbidden, ""},
+		{"nai route rejects forged sk prefix", "/nai", "Bearer sk-" + naiTok.Key, http.StatusUnauthorized, ""},
+		{"nai route rejects bare nai key", "/nai", "Bearer " + naiTok.Key, http.StatusUnauthorized, ""},
+		{"nai route allows legacy sk nai key", "/nai", "Bearer sk-" + legacyNaiTok.Key, http.StatusOK, ""},
+		{"nai route blocks llm key", "/nai", "Bearer sk-" + llmTok.Key, http.StatusForbidden, ""},
+		{"nai route rejects forged nai prefix on llm key", "/nai", "Bearer nai-" + llmTok.Key, http.StatusUnauthorized, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Authorization", tc.auth)
+			r.ServeHTTP(rec, req)
+			assert.Equal(t, tc.status, rec.Code)
+			if tc.body != "" {
+				assert.Equal(t, tc.body, rec.Body.String())
+			}
+		})
+	}
 }

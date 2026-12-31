@@ -13,6 +13,7 @@ const (
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
 	ContextKeyTokenKey               ContextKey = "token_key"
+	ContextKeyTokenKeyKind           ContextKey = "token_key_kind"
 	ContextKeyTokenId                ContextKey = "token_id"
 	ContextKeyTokenGroup             ContextKey = "token_group"
 	ContextKeyTokenIsPublicPool      ContextKey = "token_is_public_pool"

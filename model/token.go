@@ -11,10 +11,47 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	TokenKeyKindLLM       = "llm"
+	TokenKeyKindNovelAI   = "novelai"
+	TokenKeyPrefixLLM     = "sk-"
+	TokenKeyPrefixNovelAI = "nai-"
+)
+
+// ParseTokenKeyKind strictly validates a caller-supplied token kind.
+// Empty input defaults to "llm" for backward compatibility when omitted.
+func ParseTokenKeyKind(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", TokenKeyKindLLM:
+		return TokenKeyKindLLM, true
+	case TokenKeyKindNovelAI:
+		return TokenKeyKindNovelAI, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeTokenKeyKind maps stored values to a canonical token kind.
+func NormalizeTokenKeyKind(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), TokenKeyKindNovelAI) {
+		return TokenKeyKindNovelAI
+	}
+	return TokenKeyKindLLM
+}
+
+func DefaultKeyPrefixForKind(kind string) string {
+	if NormalizeTokenKeyKind(kind) == TokenKeyKindNovelAI {
+		return TokenKeyPrefixNovelAI
+	}
+	return TokenKeyPrefixLLM
+}
+
 type Token struct {
 	Id                 int            `json:"id"`
 	UserId             int            `json:"user_id" gorm:"index"`
 	Key                string         `json:"key" gorm:"type:varchar(128);uniqueIndex"`
+	KeyKind            string         `json:"key_kind" gorm:"type:varchar(16);index"`
+	KeyPrefix          string         `json:"key_prefix" gorm:"type:varchar(8)"`
 	Status             int            `json:"status" gorm:"default:1"`
 	Name               string         `json:"name" gorm:"index" `
 	CreatedTime        int64          `json:"created_time" gorm:"bigint"`
@@ -98,6 +135,42 @@ func (token *Token) GetFullKey() string {
 	return token.Key
 }
 
+func (token *Token) EffectiveKeyKind() string {
+	if token == nil {
+		return TokenKeyKindLLM
+	}
+	switch strings.ToLower(strings.TrimSpace(token.KeyKind)) {
+	case TokenKeyKindNovelAI:
+		return TokenKeyKindNovelAI
+	case TokenKeyKindLLM:
+		return TokenKeyKindLLM
+	}
+	if strings.EqualFold(strings.TrimSpace(token.PublicPoolType), PublicPoolTypeNovelAI) ||
+		strings.EqualFold(strings.TrimSpace(token.Group), TokenKeyKindNovelAI) {
+		return TokenKeyKindNovelAI
+	}
+	return TokenKeyKindLLM
+}
+
+func (token *Token) EffectiveKeyPrefix() string {
+	if token == nil {
+		return TokenKeyPrefixLLM
+	}
+	switch token.KeyPrefix {
+	case TokenKeyPrefixNovelAI, TokenKeyPrefixLLM:
+		return token.KeyPrefix
+	default:
+		return TokenKeyPrefixLLM
+	}
+}
+
+func (token *Token) FormatDisplayKey() string {
+	if token == nil {
+		return ""
+	}
+	return token.EffectiveKeyPrefix() + token.GetFullKey()
+}
+
 func (token *Token) GetMaskedKey() string {
 	return MaskTokenKey(token.Key)
 }
@@ -124,10 +197,25 @@ func (token *Token) GetIpLimits() []string {
 	return ipLimits
 }
 
+func applyTokenKeyKindFilter(query *gorm.DB, keyKind string) *gorm.DB {
+	switch strings.ToLower(strings.TrimSpace(keyKind)) {
+	case "":
+		return query
+	case TokenKeyKindNovelAI:
+		return query.Where("key_kind = ?", TokenKeyKindNovelAI)
+	default:
+		return query.Where("(key_kind = ? OR key_kind = '' OR key_kind IS NULL)", TokenKeyKindLLM)
+	}
+}
+
 func GetAllUserTokens(userId int, startIdx int, num int) ([]*Token, error) {
+	return GetAllUserTokensByKind(userId, "", startIdx, num)
+}
+
+func GetAllUserTokensByKind(userId int, keyKind string, startIdx int, num int) ([]*Token, error) {
 	var tokens []*Token
-	var err error
-	err = DB.Where("user_id = ?", userId).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
+	query := applyTokenKeyKindFilter(DB.Where("user_id = ?", userId), keyKind)
+	err := query.Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
 	return tokens, err
 }
 
@@ -178,6 +266,10 @@ func validateLikePattern(input string) error {
 const searchHardLimit = 100
 
 func SearchUserTokens(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+	return SearchUserTokensByKind(userId, "", keyword, token, offset, limit)
+}
+
+func SearchUserTokensByKind(userId int, keyKind string, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -187,7 +279,11 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	}
 
 	if token != "" {
-		token = strings.TrimPrefix(token, "sk-")
+		if stripped, ok := strings.CutPrefix(token, TokenKeyPrefixNovelAI); ok {
+			token = stripped
+		} else if stripped, ok := strings.CutPrefix(token, TokenKeyPrefixLLM); ok {
+			token = stripped
+		}
 	}
 
 	// 超量用户（令牌数超过上限）只允许精确搜索，禁止模糊搜索
@@ -204,7 +300,7 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 		}
 	}
 
-	baseQuery := DB.Model(&Token{}).Where("user_id = ?", userId)
+	baseQuery := applyTokenKeyKindFilter(DB.Model(&Token{}).Where("user_id = ?", userId), keyKind)
 
 	// 非空才加 LIKE 条件，空则跳过（不过滤该字段）
 	if keyword != "" {
@@ -481,8 +577,13 @@ func decreaseTokenQuota(id int, quota int) (err error) {
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
 func CountUserTokens(userId int) (int64, error) {
+	return CountUserTokensByKind(userId, "")
+}
+
+func CountUserTokensByKind(userId int, keyKind string) (int64, error) {
 	var total int64
-	err := DB.Model(&Token{}).Where("user_id = ?", userId).Count(&total).Error
+	query := applyTokenKeyKindFilter(DB.Model(&Token{}).Where("user_id = ?", userId), keyKind)
+	err := query.Count(&total).Error
 	return total, err
 }
 
@@ -517,7 +618,7 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 
 func GetTokenKeysByIds(ids []int, userId int) ([]Token, error) {
 	var tokens []Token
-	err := DB.Select("id", commonKeyCol).
+	err := DB.Select("id", commonKeyCol, "key_kind", "key_prefix").
 		Where("user_id = ? AND id IN (?)", userId, ids).
 		Find(&tokens).Error
 	return tokens, err

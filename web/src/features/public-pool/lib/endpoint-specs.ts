@@ -28,14 +28,14 @@ export function buildEndpointExamples(
         label: 'Generate',
         lines: [
           { key: 'POST ', value: '/ai/generate-image', highlight: true },
-          { key: 'Authorization: ', value: 'Bearer sk-...', highlight: false },
+          { key: 'Authorization: ', value: 'Bearer nai-...', highlight: false },
           {
             key: 'Accept: ',
             value: 'application/x-zip-compressed',
             highlight: false,
           },
         ],
-        raw: `POST ${origin}/ai/generate-image\nAuthorization: Bearer sk-...\nAccept: application/x-zip-compressed`,
+        raw: `POST ${origin}/ai/generate-image\nAuthorization: Bearer nai-...\nAccept: application/x-zip-compressed`,
       },
       {
         label: 'Payload',
@@ -65,23 +65,23 @@ export function buildEndpointExamples(
         label: 'Stream',
         lines: [
           { key: 'POST ', value: '/ai/generate-image-stream', highlight: true },
-          { key: 'Authorization: ', value: 'Bearer sk-...', highlight: false },
+          { key: 'Authorization: ', value: 'Bearer nai-...', highlight: false },
           { key: 'Accept: ', value: 'text/event-stream', highlight: false },
         ],
-        raw: `POST ${origin}/ai/generate-image-stream\nAuthorization: Bearer sk-...\nAccept: text/event-stream`,
+        raw: `POST ${origin}/ai/generate-image-stream\nAuthorization: Bearer nai-...\nAccept: text/event-stream`,
       },
       {
         label: 'Encode Vibe',
         lines: [
           { key: 'POST ', value: '/ai/encode-vibe', highlight: true },
-          { key: 'Authorization: ', value: 'Bearer sk-...', highlight: false },
+          { key: 'Authorization: ', value: 'Bearer nai-...', highlight: false },
           {
             key: 'Accept: ',
             value: 'application/octet-stream',
             highlight: false,
           },
         ],
-        raw: `POST ${origin}/ai/encode-vibe\nAuthorization: Bearer sk-...\nAccept: application/octet-stream`,
+        raw: `POST ${origin}/ai/encode-vibe\nAuthorization: Bearer nai-...\nAccept: application/octet-stream`,
       },
       {
         label: 'Vibe Body',
@@ -102,23 +102,23 @@ export function buildEndpointExamples(
         label: 'Upscale',
         lines: [
           { key: 'POST ', value: '/ai/upscale', highlight: true },
-          { key: 'Authorization: ', value: 'Bearer sk-...', highlight: false },
+          { key: 'Authorization: ', value: 'Bearer nai-...', highlight: false },
           { key: 'Content-Type: ', value: 'application/json', highlight: false },
         ],
-        raw: `POST ${origin}/ai/upscale\nAuthorization: Bearer sk-...\nContent-Type: application/json`,
+        raw: `POST ${origin}/ai/upscale\nAuthorization: Bearer nai-...\nContent-Type: application/json`,
       },
       {
         label: 'Sub',
         lines: [
           { key: 'GET ', value: '/user/subscription', highlight: true },
-          { key: 'Authorization: ', value: 'Bearer sk-...', highlight: false },
+          { key: 'Authorization: ', value: 'Bearer nai-...', highlight: false },
           {
             key: '# ',
             value: 'Anlas / Opus subscription passthrough',
             highlight: false,
           },
         ],
-        raw: `GET ${origin}/user/subscription\nAuthorization: Bearer sk-...`,
+        raw: `GET ${origin}/user/subscription\nAuthorization: Bearer nai-...`,
       },
     ]
   }

@@ -166,6 +166,9 @@ func TestProcessDiscordClaimSeparatePoolsPerType(t *testing.T) {
 	naiPool := model.Token{
 		UserId:           1,
 		Key:              "pool-nai-" + common.GetRandomString(8),
+		KeyKind:          model.TokenKeyKindNovelAI,
+		KeyPrefix:        model.TokenKeyPrefixNovelAI,
+		Group:            "novelai",
 		Name:             "novelai-pool",
 		Status:           common.TokenStatusEnabled,
 		ExpiredTime:      -1,
@@ -182,6 +185,8 @@ func TestProcessDiscordClaimSeparatePoolsPerType(t *testing.T) {
 	naiTicket, errCode := processDiscordClaim(context.Background(), "alice", "http://x/cb", "10.0.0.1", model.PublicPoolTypeNovelAI)
 	require.Empty(t, errCode)
 	assert.NotEqual(t, llmTicket.key, naiTicket.key)
+	assert.True(t, strings.HasPrefix(llmTicket.key, "sk-"))
+	assert.True(t, strings.HasPrefix(naiTicket.key, "nai-"))
 	assert.Equal(t, model.PublicPoolTypeLLM, llmTicket.poolType)
 	assert.Equal(t, model.PublicPoolTypeNovelAI, naiTicket.poolType)
 	assert.EqualValues(t, 1, countChildren(t, llmPool.Id))

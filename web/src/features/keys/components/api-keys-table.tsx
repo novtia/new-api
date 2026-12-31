@@ -51,7 +51,7 @@ import {
   API_KEY_STATUSES,
   ERROR_MESSAGES,
 } from '../constants'
-import type { ApiKey } from '../types'
+import type { ApiKey, TokenKeyKind } from '../types'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -215,7 +215,8 @@ function ApiKeysMobileList({
   )
 }
 
-export function ApiKeysTable() {
+export function ApiKeysTable(props: { kind?: TokenKeyKind }) {
+  const kind: TokenKeyKind = props.kind === 'novelai' ? 'novelai' : 'llm'
   const { t } = useTranslation()
   const { refreshTrigger } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
@@ -264,6 +265,7 @@ export function ApiKeysTable() {
   const { data, isLoading, isFetching } = useQuery({
     queryKey: [
       'keys',
+      kind,
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
@@ -275,10 +277,12 @@ export function ApiKeysTable() {
         ? await searchApiKeys({
             keyword: globalFilter,
             token: tokenFilter,
+            kind,
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
           })
         : await getApiKeys({
+            kind,
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
           })
@@ -322,6 +326,10 @@ export function ApiKeysTable() {
   })
 
   const columnVisibility = table.getState().columnVisibility
+  useEffect(() => {
+    table.resetRowSelection()
+  }, [kind, table])
+
   useEffect(() => {
     // Restore the dates hidden by the previous default when adopting the combined time column.
     if (

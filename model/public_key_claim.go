@@ -72,9 +72,11 @@ func PickPublicPoolByType(poolType string) (*Token, error) {
 	var pools []Token
 	query := DB.Where("is_public_pool = ? AND status = ?", true, common.TokenStatusEnabled)
 	if normalized == PublicPoolTypeLLM {
-		query = query.Where("public_pool_type = ? OR public_pool_type = '' OR public_pool_type IS NULL", PublicPoolTypeLLM)
+		query = query.Where("(public_pool_type = ? OR public_pool_type = '' OR public_pool_type IS NULL)", PublicPoolTypeLLM).
+			Where("(key_kind = ? OR key_kind = '' OR key_kind IS NULL)", TokenKeyKindLLM)
 	} else {
-		query = query.Where("public_pool_type = ?", normalized)
+		query = query.Where("public_pool_type = ?", normalized).
+			Where("key_kind = ?", TokenKeyKindNovelAI)
 	}
 	if err := query.Find(&pools).Error; err != nil {
 		return nil, err
@@ -104,10 +106,15 @@ func CreatePublicKeyClaim(pool *Token, claim *PublicKeyClaim, key string) (*Toke
 	dailyCap, hourlyCap := EffectivePoolCaps(pool)
 	dailyCount, dailyImages := EffectivePoolCountCaps(pool)
 	poolType := NormalizePublicPoolType(pool.PublicPoolType)
+	if pool.EffectiveKeyKind() != poolType {
+		return nil, ErrNoPublicPool
+	}
 	child := &Token{
 		UserId:             pool.UserId,
 		Name:               "公益-" + claim.DiscordName,
 		Key:                key,
+		KeyKind:            poolType,
+		KeyPrefix:          DefaultKeyPrefixForKind(poolType),
 		Status:             common.TokenStatusEnabled,
 		CreatedTime:        now,
 		AccessedTime:       now,
@@ -186,6 +193,37 @@ func migratePublicKeyClaimPoolType(db *gorm.DB) error {
 		if err := db.Migrator().CreateIndex(&PublicKeyClaim{}, "idx_pk_claim_discord_pool"); err != nil {
 			return fmt.Errorf("create idx_pk_claim_discord_pool: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateTokenKeyKind backfills legacy token key_kind and key_prefix values.
+// Uses Unscoped so soft-deleted rows remain consistent on upgraded databases.
+func migrateTokenKeyKind(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable(&Token{}) {
+		return nil
+	}
+	if !db.Migrator().HasColumn(&Token{}, "key_kind") || !db.Migrator().HasColumn(&Token{}, "key_prefix") {
+		return nil
+	}
+	groupCol := "`group`"
+	if db.Dialector.Name() == "postgres" {
+		groupCol = `"group"`
+	}
+	if err := db.Unscoped().Model(&Token{}).
+		Where("(key_kind IS NULL OR key_kind = '') AND (public_pool_type = ? OR LOWER("+groupCol+") = ?)", PublicPoolTypeNovelAI, TokenKeyKindNovelAI).
+		Update("key_kind", TokenKeyKindNovelAI).Error; err != nil {
+		return fmt.Errorf("backfill novelai token key_kind: %w", err)
+	}
+	if err := db.Unscoped().Model(&Token{}).
+		Where("key_kind IS NULL OR key_kind = ''").
+		Update("key_kind", TokenKeyKindLLM).Error; err != nil {
+		return fmt.Errorf("backfill llm token key_kind: %w", err)
+	}
+	if err := db.Unscoped().Model(&Token{}).
+		Where("key_prefix IS NULL OR key_prefix = ''").
+		Update("key_prefix", TokenKeyPrefixLLM).Error; err != nil {
+		return fmt.Errorf("backfill token key_prefix: %w", err)
 	}
 	return nil
 }

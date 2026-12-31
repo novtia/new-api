@@ -26,6 +26,8 @@ export const apiKeySchema = z.object({
   id: z.number(),
   name: z.string(),
   key: z.string(),
+  key_kind: z.enum(['llm', 'novelai']).optional().default('llm'),
+  key_prefix: z.string().optional().default('sk-'),
   status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted
   remain_quota: z.number(),
   used_quota: z.number(),
@@ -77,6 +79,7 @@ export interface ApiResponse<T = unknown> {
 export interface GetApiKeysParams {
   p?: number
   size?: number
+  kind?: 'llm' | 'novelai'
 }
 
 export interface GetApiKeysResponse {
@@ -95,9 +98,29 @@ export interface SearchApiKeysParams {
   token?: string
   p?: number
   size?: number
+  kind?: 'llm' | 'novelai'
+}
+
+export type TokenKeyKind = 'llm' | 'novelai'
+
+export interface NovelAIUpstreamSubscriptionItem {
+  channel_id: number
+  channel_name: string
+  group: string
+  key_index: number
+  enabled_key_count: number
+  tier: number | null
+  active: boolean | null
+  fixed_training_steps_left: number | null
+  purchased_training_steps: number | null
+  opus_percent: number | null
+  usage_percent: number | null
+  is_negative: boolean | null
+  error: string
 }
 
 export interface ApiKeyFormData {
+  key_kind?: TokenKeyKind
   name: string
   remain_quota: number
   expired_time: number

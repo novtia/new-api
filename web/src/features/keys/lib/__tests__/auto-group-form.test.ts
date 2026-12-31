@@ -38,6 +38,8 @@ const baseApiKey: ApiKey = {
   id: 1,
   name: 'test',
   key: 'sk-test',
+  key_kind: 'llm',
+  key_prefix: 'sk-',
   status: 1,
   remain_quota: 0,
   used_quota: 0,

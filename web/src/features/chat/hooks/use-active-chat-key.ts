@@ -28,7 +28,7 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 
 export async function fetchActiveChatKey() {
-  const result = await getApiKeys({ p: 1, size: 50 })
+  const result = await getApiKeys({ p: 1, size: 50, kind: 'llm' })
   if (!result.success) {
     throw createServerError(result, t('Failed to load API keys'))
   }
@@ -44,7 +44,7 @@ export async function fetchActiveChatKey() {
     throw createServerError(keyResult, t('Failed to load API keys'))
   }
 
-  return `sk-${keyResult.data.key}`
+  return `${keyResult.data.key_prefix || 'sk-'}${keyResult.data.key}`
 }
 
 /**

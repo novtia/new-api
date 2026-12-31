@@ -25,6 +25,7 @@ import type {
   GetApiKeysResponse,
   SearchApiKeysParams,
   ApiKeyFormData,
+  NovelAIUpstreamSubscriptionItem,
   TokenAutoGroupsConfig,
 } from './types'
 
@@ -36,8 +37,13 @@ import type {
 export async function getApiKeys(
   params: GetApiKeysParams = {}
 ): Promise<GetApiKeysResponse> {
-  const { p = 1, size = 10 } = params
-  const res = await api.get(`/api/token/?p=${p}&size=${size}`)
+  const { p = 1, size = 10, kind } = params
+  const queryParams = new URLSearchParams({
+    p: String(p),
+    size: String(size),
+  })
+  if (kind) queryParams.set('kind', kind)
+  const res = await api.get(`/api/token/?${queryParams.toString()}`)
   return res.data
 }
 
@@ -45,10 +51,11 @@ export async function getApiKeys(
 export async function searchApiKeys(
   params: SearchApiKeysParams
 ): Promise<GetApiKeysResponse> {
-  const { keyword = '', token = '', p, size } = params
+  const { keyword = '', token = '', p, size, kind } = params
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)
   if (token) queryParams.set('token', token)
+  if (kind) queryParams.set('kind', kind)
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
   const res = await api.get(`/api/token/search?${queryParams.toString()}`)
@@ -109,9 +116,11 @@ export async function updateApiKeyStatus(
 }
 
 // Fetch the real (unmasked) key for a token by ID
-export async function fetchTokenKey(
-  id: number
-): Promise<{ success: boolean; message?: string; data?: { key: string } }> {
+export async function fetchTokenKey(id: number): Promise<{
+  success: boolean
+  message?: string
+  data?: { key: string; key_kind?: string; key_prefix?: string }
+}> {
   const res = await api.post(`/api/token/${id}/key`)
   return res.data
 }
@@ -120,8 +129,19 @@ export async function fetchTokenKey(
 export async function fetchTokenKeysBatch(ids: number[]): Promise<{
   success: boolean
   message?: string
-  data?: { keys: Record<number, string> }
+  data?: {
+    keys: Record<number, string>
+    prefixes?: Record<number, string>
+  }
 }> {
   const res = await api.post('/api/token/batch/keys', { ids })
+  return res.data
+}
+
+// Fetch upstream Opus / Anlas balances for enabled NovelAI channels (admin only)
+export async function getNovelAIUpstreamSubscriptions(): Promise<
+  ApiResponse<{ items: NovelAIUpstreamSubscriptionItem[] }>
+> {
+  const res = await api.get('/api/token/novelai/subscription')
   return res.data
 }

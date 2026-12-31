@@ -13,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -109,7 +111,7 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 	// The plugin route authenticates as in production, then names itself.
 	handlers := func(generation *jsplugin.RoutingGeneration, group jsplugin.RouteGroup) []gin.HandlerFunc {
 		production := productionPluginRouteHandlers(generation, group)
-		return []gin.HandlerFunc{production[0], production[1], production[2], func(c *gin.Context) {
+		return []gin.HandlerFunc{production[0], production[1], production[2], production[3], func(c *gin.Context) {
 			c.String(http.StatusOK, "plugin %s for user %d", group.Bindings[0].Plugin.Meta.Key, c.GetInt("id"))
 		}}
 	}
@@ -142,6 +144,81 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 			// The relay looks for a Gemini channel serving the model; there is none.
 			assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 			assert.Contains(t, recorder.Body.String(), `"code":"model_not_found"`)
+		})
+	}
+}
+
+func TestTokenKindRouteIsolation(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+
+	origUsable := setting.UserUsableGroups2JSONString()
+	origRatios := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		_ = setting.UpdateUserUsableGroupsByJSONString(origUsable)
+		_ = ratio_setting.UpdateGroupRatioByJSONString(origRatios)
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","novelai":"NovelAI"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"novelai":1}`))
+
+	user := model.User{Username: "iso-user", Status: common.UserStatusEnabled, Group: "default", Quota: 1000}
+	require.NoError(t, model.DB.Create(&user).Error)
+	llmTok := model.Token{UserId: user.Id, Key: "isollmkey123456", KeyKind: model.TokenKeyKindLLM, KeyPrefix: model.TokenKeyPrefixLLM, Group: "default", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	naiTok := model.Token{UserId: user.Id, Key: "isonaikey123456", KeyKind: model.TokenKeyKindNovelAI, KeyPrefix: model.TokenKeyPrefixNovelAI, Group: "novelai", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	require.NoError(t, model.DB.Create(&llmTok).Error)
+	require.NoError(t, model.DB.Create(&naiTok).Error)
+
+	engine := gin.New()
+	SetDashboardRouter(engine)
+	SetRelayRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
+	SetVideoRouter(engine)
+	SetTaskRouter(engine)
+
+	naiBlockedPaths := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/v1/models"},
+		{http.MethodGet, "/v1beta/models"},
+		{http.MethodGet, "/v1beta/openai/models"},
+		{http.MethodPost, "/v1/chat/completions"},
+		{http.MethodPost, "/v1/responses"},
+		{http.MethodPost, "/v1/images/generations"},
+		{http.MethodPost, "/v1/video/generations"},
+		{http.MethodGet, "/v1/video/generations/task-1"},
+		{http.MethodPost, "/v1/videos/vid-1/remix"},
+		{http.MethodGet, "/v1/tasks/task-1"},
+		{http.MethodGet, "/v1/tasks/task-1/artifacts/art-1/content"},
+		{http.MethodPost, "/mj/submit/imagine"},
+		{http.MethodPost, "/fast/mj/submit/imagine"},
+		{http.MethodGet, "/dashboard/billing/subscription"},
+		{http.MethodGet, "/v1/dashboard/billing/subscription"},
+		{http.MethodPost, "/v1beta/models/gemini-2.5-flash:generateContent"},
+	}
+	for _, tc := range naiBlockedPaths {
+		t.Run("nai blocked "+tc.method+" "+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer nai-"+naiTok.Key)
+			engine.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+		})
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/ai/generate-image"},
+		{http.MethodGet, "/user/subscription"},
+	} {
+		t.Run("llm blocked "+tc.method+" "+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer sk-"+llmTok.Key)
+			engine.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code)
 		})
 	}
 }

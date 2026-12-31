@@ -1,10 +1,14 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,8 +25,12 @@ import (
 )
 
 const (
-	novelAISubscriptionMaxBytes = 1 << 20
-	novelAISubscriptionTimeout  = 20 * time.Second
+	novelAISubscriptionMaxBytes       = 1 << 20
+	novelAISubscriptionTimeout        = 20 * time.Second
+	novelAIAdminSubscriptionTimeout   = 25 * time.Second
+	novelAIAdminMaxConcurrentProbes   = 10
+	novelAIAdminMaxKeysPerChannel     = 10
+	novelAIOpusMonthlyFixedAnlasLimit = 10000
 )
 
 type novelAISubscriptionAttempt struct {
@@ -31,6 +39,37 @@ type novelAISubscriptionAttempt struct {
 	body        []byte
 	errStatus   int
 	errMessage  string
+	errCode     string
+}
+
+type NovelAIUpstreamSubscriptionItem struct {
+	ChannelID              int      `json:"channel_id"`
+	ChannelName            string   `json:"channel_name"`
+	Group                  string   `json:"group"`
+	KeyIndex               int      `json:"key_index"`
+	EnabledKeyCount        int      `json:"enabled_key_count"`
+	Tier                   *int     `json:"tier"`
+	Active                 *bool    `json:"active"`
+	FixedTrainingStepsLeft *int     `json:"fixed_training_steps_left"`
+	PurchasedTrainingSteps *int     `json:"purchased_training_steps"`
+	OpusPercent            *int     `json:"opus_percent"`
+	UsagePercent           *float64 `json:"usage_percent"`
+	IsNegative             *bool    `json:"is_negative"`
+	Error                  string   `json:"error"`
+}
+
+type novelAIUpstreamSubscriptionPayload struct {
+	Tier              *int  `json:"tier"`
+	Active            *bool `json:"active"`
+	TrainingStepsLeft *struct {
+		FixedTrainingStepsLeft *int `json:"fixedTrainingStepsLeft"`
+		PurchasedTrainingSteps *int `json:"purchasedTrainingSteps"`
+	} `json:"trainingStepsLeft"`
+	Usage *struct {
+		Percent          *float64 `json:"percent"`
+		PurchasedPercent *float64 `json:"purchasedPercent"`
+		IsNegative       *bool    `json:"isNegative"`
+	} `json:"usage"`
 }
 
 // NovelAISubscription relays NovelAI's GET /user/subscription to an eligible
@@ -211,11 +250,15 @@ func orderNovelAIChannelsByPriorityAndWeight(channels []*model.Channel) []*model
 func fetchNovelAISubscriptionFromChannel(c *gin.Context, ch *model.Channel) *novelAISubscriptionAttempt {
 	apiKey, _, keyErr := ch.PeekEnabledKey()
 	if keyErr != nil {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusServiceUnavailable, errMessage: keyErr.Error()}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusServiceUnavailable, errMessage: keyErr.Error(), errCode: "channel_key_unavailable"}
 	}
+	return fetchNovelAISubscriptionWithKey(c.Request.Context(), ch, apiKey, c)
+}
+
+func fetchNovelAISubscriptionWithKey(ctx context.Context, ch *model.Channel, apiKey string, clientCtx *gin.Context) *novelAISubscriptionAttempt {
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusServiceUnavailable, errMessage: "novelai channel api key is empty"}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusServiceUnavailable, errMessage: "novelai channel api key is empty", errCode: "channel_key_empty"}
 	}
 
 	baseURL := strings.TrimSpace(ch.GetBaseURL())
@@ -224,9 +267,9 @@ func fetchNovelAISubscriptionFromChannel(c *gin.Context, ch *model.Channel) *nov
 	}
 	targetURL := strings.TrimRight(baseURL, "/") + "/user/subscription"
 
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error()}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error(), errCode: "upstream_unreachable"}
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Accept", "application/json")
@@ -242,13 +285,14 @@ func fetchNovelAISubscriptionFromChannel(c *gin.Context, ch *model.Channel) *nov
 			HeadersOverride: ch.GetHeaderOverride(),
 		},
 	}
-	if err = relaychannel.ApplyHeaderOverride(relayInfo, c, req); err != nil {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusBadRequest, errMessage: err.Error()}
+	// Admin probes pass clientCtx=nil so header override templates cannot leak browser headers.
+	if err = relaychannel.ApplyHeaderOverride(relayInfo, clientCtx, req); err != nil {
+		return &novelAISubscriptionAttempt{errStatus: http.StatusBadRequest, errMessage: err.Error(), errCode: "invalid_header_override"}
 	}
 
 	baseClient, err := service.GetHttpClientWithProxySettings(channelSetting.Proxy, channelSetting)
 	if err != nil {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error()}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error(), errCode: "upstream_unreachable"}
 	}
 	client := *baseClient
 	client.Timeout = novelAISubscriptionTimeout
@@ -258,16 +302,24 @@ func fetchNovelAISubscriptionFromChannel(c *gin.Context, ch *model.Channel) *nov
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error()}
+		errCode := "upstream_unreachable"
+		if errors.Is(err, context.DeadlineExceeded) {
+			errCode = "upstream_timeout"
+		}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error(), errCode: errCode}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, novelAISubscriptionMaxBytes+1))
 	if err != nil {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error()}
+		errCode := "upstream_unreachable"
+		if errors.Is(err, context.DeadlineExceeded) {
+			errCode = "upstream_timeout"
+		}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: err.Error(), errCode: errCode}
 	}
 	if len(body) > novelAISubscriptionMaxBytes {
-		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: "novelai subscription response exceeds size limit"}
+		return &novelAISubscriptionAttempt{errStatus: http.StatusBadGateway, errMessage: "novelai subscription response exceeds size limit", errCode: "response_too_large"}
 	}
 
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
@@ -278,6 +330,172 @@ func fetchNovelAISubscriptionFromChannel(c *gin.Context, ch *model.Channel) *nov
 		statusCode:  resp.StatusCode,
 		contentType: contentType,
 		body:        body,
+	}
+}
+
+type novelAIProbeTarget struct {
+	channel         *model.Channel
+	keyIndex        int
+	enabledKeyCount int
+	apiKey          string
+}
+
+// GetNovelAIUpstreamSubscriptions returns sanitized upstream Opus/Anlas balances
+// across enabled NovelAI channels for the admin dashboard card.
+func GetNovelAIUpstreamSubscriptions(c *gin.Context) {
+	channels, err := model.GetEnabledChannelsByType(constant.ChannelTypeNovelAI)
+	if err != nil {
+		common.ApiErrorMsg(c, "Failed to load NovelAI channels")
+		return
+	}
+
+	targets := make([]novelAIProbeTarget, 0, len(channels))
+	items := make([]NovelAIUpstreamSubscriptionItem, 0, len(channels))
+	targetItemIndexes := make([]int, 0, len(channels))
+	for _, ch := range channels {
+		enabledKeys := enabledNovelAIChannelKeys(ch)
+		if len(enabledKeys) == 0 {
+			items = append(items, NovelAIUpstreamSubscriptionItem{
+				ChannelID:       ch.Id,
+				ChannelName:     ch.Name,
+				Group:           ch.Group,
+				KeyIndex:        0,
+				EnabledKeyCount: 0,
+				Error:           "channel_key_empty",
+			})
+			continue
+		}
+		limit := min(len(enabledKeys), novelAIAdminMaxKeysPerChannel)
+		for i := range limit {
+			targetItemIndexes = append(targetItemIndexes, len(items))
+			items = append(items, NovelAIUpstreamSubscriptionItem{
+				ChannelID:       ch.Id,
+				ChannelName:     ch.Name,
+				Group:           ch.Group,
+				KeyIndex:        enabledKeys[i].index,
+				EnabledKeyCount: len(enabledKeys),
+			})
+			targets = append(targets, novelAIProbeTarget{
+				channel:         ch,
+				keyIndex:        enabledKeys[i].index,
+				enabledKeyCount: len(enabledKeys),
+				apiKey:          enabledKeys[i].key,
+			})
+		}
+	}
+
+	if len(targets) > 0 {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), novelAIAdminSubscriptionTimeout)
+		defer cancel()
+		sem := make(chan struct{}, min(len(targets), novelAIAdminMaxConcurrentProbes))
+		var wg sync.WaitGroup
+		for i, target := range targets {
+			itemIdx := targetItemIndexes[i]
+			wg.Go(func() {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					items[itemIdx].Error = "upstream_timeout"
+					return
+				}
+				attempt := fetchNovelAISubscriptionWithKey(ctx, target.channel, target.apiKey, nil)
+				applyNovelAISubscriptionAttempt(&items[itemIdx], attempt)
+			})
+		}
+		wg.Wait()
+	}
+
+	common.ApiSuccess(c, gin.H{"items": items})
+}
+
+type novelAIChannelKeyEntry struct {
+	index int
+	key   string
+}
+
+func enabledNovelAIChannelKeys(ch *model.Channel) []novelAIChannelKeyEntry {
+	if ch == nil {
+		return nil
+	}
+	if !ch.ChannelInfo.IsMultiKey {
+		key := strings.TrimSpace(ch.Key)
+		if key == "" {
+			return nil
+		}
+		return []novelAIChannelKeyEntry{{index: 1, key: key}}
+	}
+	keys := ch.GetKeys()
+	statusList := ch.ChannelInfo.MultiKeyStatusList
+	enabled := make([]novelAIChannelKeyEntry, 0, len(keys))
+	for i, raw := range keys {
+		status := common.ChannelStatusEnabled
+		if statusList != nil {
+			if s, ok := statusList[i]; ok {
+				status = s
+			}
+		}
+		if status != common.ChannelStatusEnabled {
+			continue
+		}
+		key := strings.TrimSpace(raw)
+		if key == "" {
+			continue
+		}
+		enabled = append(enabled, novelAIChannelKeyEntry{index: i + 1, key: key})
+	}
+	return enabled
+}
+
+func applyNovelAISubscriptionAttempt(item *NovelAIUpstreamSubscriptionItem, attempt *novelAISubscriptionAttempt) {
+	if attempt == nil {
+		item.Error = "upstream_unreachable"
+		return
+	}
+	if attempt.errStatus != 0 {
+		if attempt.errCode != "" {
+			item.Error = attempt.errCode
+		} else {
+			item.Error = "upstream_unreachable"
+		}
+		return
+	}
+	switch {
+	case attempt.statusCode == http.StatusUnauthorized || attempt.statusCode == http.StatusForbidden:
+		item.Error = "upstream_auth_failed"
+		return
+	case attempt.statusCode == http.StatusTooManyRequests:
+		item.Error = "upstream_rate_limited"
+		return
+	case attempt.statusCode >= http.StatusInternalServerError:
+		item.Error = "upstream_server_error"
+		return
+	case attempt.statusCode != http.StatusOK:
+		item.Error = "upstream_error"
+		return
+	}
+
+	var payload novelAIUpstreamSubscriptionPayload
+	if err := common.Unmarshal(attempt.body, &payload); err != nil {
+		item.Error = "invalid_response"
+		return
+	}
+	item.Tier = payload.Tier
+	item.Active = payload.Active
+	if payload.TrainingStepsLeft != nil {
+		item.FixedTrainingStepsLeft = payload.TrainingStepsLeft.FixedTrainingStepsLeft
+		item.PurchasedTrainingSteps = payload.TrainingStepsLeft.PurchasedTrainingSteps
+	}
+	if payload.Usage != nil {
+		item.UsagePercent = payload.Usage.Percent
+		item.IsNegative = payload.Usage.IsNegative
+	}
+	if item.UsagePercent != nil {
+		percent := min(max(int(math.Round(*item.UsagePercent)), 0), 100)
+		item.OpusPercent = &percent
+	} else if item.Tier != nil && *item.Tier >= 3 && item.Active != nil && *item.Active && item.FixedTrainingStepsLeft != nil {
+		percent := min(max(int(math.Round(float64(*item.FixedTrainingStepsLeft)*100/novelAIOpusMonthlyFixedAnlasLimit)), 0), 100)
+		item.OpusPercent = &percent
 	}
 }
 

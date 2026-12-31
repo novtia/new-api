@@ -488,6 +488,9 @@ func TestPublicPoolQuotaPercentReservesPrivateShareAndAutoUpdates(t *testing.T) 
 	pool := Token{
 		UserId:           1,
 		Key:              "pool-nai-" + common.GetRandomString(8),
+		KeyKind:          TokenKeyKindNovelAI,
+		KeyPrefix:        TokenKeyPrefixNovelAI,
+		Group:            "novelai",
 		Name:             "nai-pool",
 		Status:           common.TokenStatusEnabled,
 		ExpiredTime:      -1,
@@ -541,6 +544,9 @@ func TestPublicPoolQuotaPercentReservesPrivateShareAndAutoUpdates(t *testing.T) 
 
 func TestMigratePublicKeyClaimPoolTypeSQLiteIdempotent(t *testing.T) {
 	truncateTables(t)
+	t.Cleanup(func() {
+		DB.Exec("DELETE FROM public_key_claims")
+	})
 	require.NoError(t, DB.Exec("DROP TABLE IF EXISTS public_key_claims").Error)
 	require.NoError(t, DB.Exec(`CREATE TABLE public_key_claims (
 		id integer PRIMARY KEY AUTOINCREMENT,
@@ -569,4 +575,84 @@ func TestMigratePublicKeyClaimPoolTypeSQLiteIdempotent(t *testing.T) {
 	require.NoError(t, DB.Create(&naiClaim).Error)
 	dupLLM := PublicKeyClaim{DiscordId: "u1", PoolType: PublicPoolTypeLLM, DiscordName: "alice", TokenId: 3, PoolId: 1, CreatedAt: 102}
 	assert.Error(t, DB.Create(&dupLLM).Error)
+}
+
+func TestMigrateTokenKeyKindAndKeyIsolation(t *testing.T) {
+	setupPoolTest(t)
+
+	llmLegacy := Token{UserId: 1, Key: "legllm111111", Name: "llm-leg", Status: common.TokenStatusEnabled, ExpiredTime: -1, Group: "default"}
+	naiByPool := Token{UserId: 1, Key: "legnai111111", Name: "nai-pool-leg", Status: common.TokenStatusEnabled, ExpiredTime: -1, IsPublicPool: true, PublicPoolType: PublicPoolTypeNovelAI, RemainQuota: 1000}
+	naiByGroup := Token{UserId: 1, Key: "legnai222222", Name: "nai-grp-leg", Status: common.TokenStatusEnabled, ExpiredTime: -1, Group: "NovelAI"}
+	naiDeleted := Token{UserId: 1, Key: "legnai333333", Name: "nai-del-leg", Status: common.TokenStatusEnabled, ExpiredTime: -1, Group: "novelai"}
+	require.NoError(t, DB.Create(&llmLegacy).Error)
+	require.NoError(t, DB.Create(&naiByPool).Error)
+	require.NoError(t, DB.Create(&naiByGroup).Error)
+	require.NoError(t, DB.Create(&naiDeleted).Error)
+	require.NoError(t, DB.Delete(&naiDeleted).Error)
+
+	// Clear backfilled columns to simulate upgrading from an older schema.
+	require.NoError(t, DB.Unscoped().Model(&Token{}).Where("1 = 1").Updates(map[string]any{"key_kind": "", "key_prefix": ""}).Error)
+	require.NoError(t, migrateTokenKeyKind(DB))
+	require.NoError(t, migrateTokenKeyKind(DB))
+
+	var gotLLM, gotPool, gotGroup, gotDel Token
+	require.NoError(t, DB.First(&gotLLM, llmLegacy.Id).Error)
+	require.NoError(t, DB.First(&gotPool, naiByPool.Id).Error)
+	require.NoError(t, DB.First(&gotGroup, naiByGroup.Id).Error)
+	require.NoError(t, DB.Unscoped().First(&gotDel, naiDeleted.Id).Error)
+
+	assert.Equal(t, TokenKeyKindLLM, gotLLM.KeyKind)
+	assert.Equal(t, TokenKeyPrefixLLM, gotLLM.KeyPrefix)
+	assert.Equal(t, TokenKeyKindNovelAI, gotPool.KeyKind)
+	assert.Equal(t, TokenKeyPrefixLLM, gotPool.KeyPrefix)
+	assert.Equal(t, TokenKeyKindNovelAI, gotGroup.KeyKind)
+	assert.Equal(t, TokenKeyPrefixLLM, gotGroup.KeyPrefix)
+	assert.Equal(t, TokenKeyKindNovelAI, gotDel.KeyKind)
+	assert.Equal(t, TokenKeyPrefixLLM, gotDel.KeyPrefix)
+
+	// Create a new nai- prefixed key and verify filtering, search, batch key select, and public pool isolation.
+	naiNew := Token{UserId: 1, Key: "newnai444444", KeyKind: TokenKeyKindNovelAI, KeyPrefix: TokenKeyPrefixNovelAI, Group: "novelai", Name: "nai-new", Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	require.NoError(t, DB.Create(&naiNew).Error)
+
+	llmCount, err := CountUserTokensByKind(1, TokenKeyKindLLM)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, llmCount)
+
+	naiList, err := GetAllUserTokensByKind(1, TokenKeyKindNovelAI, 0, 20)
+	require.NoError(t, err)
+	assert.Len(t, naiList, 3)
+
+	found, total, err := SearchUserTokensByKind(1, TokenKeyKindNovelAI, "", "nai-newnai444444", 0, 20)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, found, 1)
+	assert.Equal(t, naiNew.Id, found[0].Id)
+
+	wrongKindFound, wrongTotal, err := SearchUserTokensByKind(1, TokenKeyKindLLM, "", "nai-newnai444444", 0, 20)
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, wrongTotal)
+	assert.Empty(t, wrongKindFound)
+
+	selected, err := GetTokenKeysByIds([]int{llmLegacy.Id, naiNew.Id}, 1)
+	require.NoError(t, err)
+	byID := make(map[int]*Token, len(selected))
+	for i := range selected {
+		byID[selected[i].Id] = &selected[i]
+	}
+	assert.Equal(t, TokenKeyPrefixLLM, byID[llmLegacy.Id].EffectiveKeyPrefix())
+	assert.Equal(t, TokenKeyPrefixNovelAI, byID[naiNew.Id].EffectiveKeyPrefix())
+
+	// A mismatched key_kind='llm' pool must never be selected for NovelAI.
+	badPool := Token{UserId: 1, Key: "badpool55555", KeyKind: TokenKeyKindLLM, KeyPrefix: TokenKeyPrefixLLM, Name: "bad", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 999999, IsPublicPool: true, PublicPoolType: PublicPoolTypeNovelAI}
+	require.NoError(t, DB.Create(&badPool).Error)
+	picked, err := PickPublicPoolByType(PublicPoolTypeNovelAI)
+	require.NoError(t, err)
+	assert.Equal(t, naiByPool.Id, picked.Id)
+
+	// New NovelAI visitor claim gets key_kind=novelai and key_prefix=nai-.
+	claim := &PublicKeyClaim{DiscordId: "u-nai-1", DiscordName: "bob", ClientIp: "127.0.0.1"}
+	child, err := CreatePublicKeyClaim(picked, claim, "claimkey6666")
+	require.NoError(t, err)
+	assert.Equal(t, TokenKeyKindNovelAI, child.KeyKind)
+	assert.Equal(t, TokenKeyPrefixNovelAI, child.KeyPrefix)
 }

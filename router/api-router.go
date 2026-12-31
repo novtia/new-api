@@ -359,6 +359,13 @@ func SetApiRouter(router *gin.Engine) {
 		handlePermissionRoute(apiRouter.Group("", middleware.AdminAuth()), http.MethodGet, "/task_plugin_options", authz.TaskPluginBind, controller.GetTaskPluginOptions)
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
+		handlePermissionRoute(
+			apiRouter.Group("", middleware.AdminAuth(), middleware.DisableCache(), middleware.CriticalRateLimit()),
+			http.MethodGet,
+			"/token/novelai/subscription",
+			authz.ChannelRead,
+			controller.GetNovelAIUpstreamSubscriptions,
+		)
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
 		tokenRoute.Use(middleware.TokenOperationAudit())

@@ -22,7 +22,7 @@ import { z } from 'zod'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
-import type { ApiKey, ApiKeyFormData } from '../types'
+import type { ApiKey, ApiKeyFormData, TokenKeyKind } from '../types'
 
 // ============================================================================
 // Form Schema
@@ -34,6 +34,7 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
 
   return z
     .object({
+      key_kind: z.enum(['llm', 'novelai']),
       name: z.string().min(1, t('Please enter a name')),
       remain_quota_dollars: z.number().optional(),
       expired_time: z.date().nullable(),
@@ -112,6 +113,7 @@ export type ApiKeyFormValues = z.infer<ReturnType<typeof getApiKeyFormSchema>>
 // ============================================================================
 
 export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
+  key_kind: 'llm',
   name: '',
   remain_quota_dollars: 10,
   expired_time: null,
@@ -130,11 +132,25 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
 }
 
 export function getApiKeyFormDefaultValues(
-  defaultUseAutoGroup: boolean
+  defaultUseAutoGroup: boolean,
+  keyKind: TokenKeyKind = 'llm'
 ): ApiKeyFormValues {
+  if (keyKind === 'novelai') {
+    return {
+      ...API_KEY_FORM_DEFAULT_VALUES,
+      key_kind: 'novelai',
+      group: 'novelai',
+      public_pool_type: 'novelai',
+      auto_groups_mode: 'inherit',
+      auto_groups: [],
+      cross_group_retry: false,
+    }
+  }
   return {
     ...API_KEY_FORM_DEFAULT_VALUES,
+    key_kind: 'llm',
     group: defaultUseAutoGroup ? 'auto' : DEFAULT_GROUP,
+    public_pool_type: 'llm',
     auto_groups_mode: 'inherit',
     auto_groups: [],
     cross_group_retry: defaultUseAutoGroup,
@@ -151,7 +167,9 @@ export function getApiKeyFormDefaultValues(
 export function transformFormDataToPayload(
   data: ApiKeyFormValues
 ): ApiKeyFormData {
+  const isNovelAI = data.key_kind === 'novelai'
   return {
+    key_kind: data.key_kind,
     name: data.name,
     remain_quota: data.unlimited_quota
       ? 0
@@ -168,7 +186,7 @@ export function transformFormDataToPayload(
     // 仅公益密钥携带类型、划拨比例与访客限额；留空（0）表示使用服务端默认值。
     ...(data.is_public_pool
       ? {
-          public_pool_type: data.public_pool_type,
+          public_pool_type: isNovelAI ? 'novelai' : 'llm',
           pool_quota_percent: data.pool_quota_percent ?? 0,
           daily_cap_quota: parseQuotaFromDollars(
             data.pool_daily_cap_dollars || 0
@@ -180,12 +198,13 @@ export function transformFormDataToPayload(
           daily_cap_images: data.pool_daily_cap_images || 0,
         }
       : {}),
-    group: data.group || '',
+    group: isNovelAI ? 'novelai' : data.group || '',
     auto_groups:
-      data.group === 'auto' && data.auto_groups_mode === 'custom'
+      !isNovelAI && data.group === 'auto' && data.auto_groups_mode === 'custom'
         ? data.auto_groups
         : [],
-    cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
+    cross_group_retry:
+      !isNovelAI && data.group === 'auto' ? !!data.cross_group_retry : false,
   }
 }
 
@@ -197,14 +216,18 @@ export function transformApiKeyToFormDefaults(
   availableAutoGroups: string[] = [],
   maxAutoGroups = 5
 ): ApiKeyFormValues {
+  const keyKind: TokenKeyKind =
+    apiKey.key_kind === 'novelai' ? 'novelai' : 'llm'
+  const isNovelAI = keyKind === 'novelai'
   const availableSet = new Set(availableAutoGroups)
-  const storedAutoGroups = apiKey.auto_groups ?? []
+  const storedAutoGroups = isNovelAI ? [] : (apiKey.auto_groups ?? [])
   const autoGroups = storedAutoGroups
     .filter((group) => availableSet.has(group))
     .slice(0, Math.max(0, maxAutoGroups))
   const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
 
   return {
+    key_kind: keyKind,
     name: apiKey.name,
     remain_quota_dollars: apiKey.unlimited_quota
       ? 0
@@ -218,8 +241,7 @@ export function transformApiKeyToFormDefaults(
     allow_ips: apiKey.allow_ips || '',
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
     is_public_pool: !!apiKey.is_public_pool,
-    public_pool_type:
-      apiKey.public_pool_type === 'novelai' ? 'novelai' : 'llm',
+    public_pool_type: isNovelAI ? 'novelai' : 'llm',
     pool_quota_percent: apiKey.pool_quota_percent ?? 0,
     pool_daily_cap_dollars: apiKey.daily_cap_quota
       ? quotaUnitsToDollars(apiKey.daily_cap_quota)
@@ -229,10 +251,10 @@ export function transformApiKeyToFormDefaults(
       : undefined,
     pool_daily_cap_count: apiKey.daily_cap_count || undefined,
     pool_daily_cap_images: apiKey.daily_cap_images || undefined,
-    group: apiKey.group || DEFAULT_GROUP,
+    group: isNovelAI ? 'novelai' : apiKey.group || DEFAULT_GROUP,
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,
-    cross_group_retry: !!apiKey.cross_group_retry,
+    cross_group_retry: isNovelAI ? false : !!apiKey.cross_group_retry,
     tokenCount: 1,
   }
 }

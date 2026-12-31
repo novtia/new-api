@@ -54,7 +54,7 @@ beforeEach(() => {
   keyLookupError = null
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
-      case '/api/token/?p=1&size=10':
+      case '/api/token/?p=1&size=10&kind=llm':
         if (keyLookupError) throw keyLookupError
         return {
           data: {

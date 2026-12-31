@@ -78,11 +78,7 @@ import {
   getCurrencyDisplay,
   getCurrencyLabel,
 } from '@/lib/currency'
-import {
-  formatNovelAIPercent,
-  isNovelAIGroup,
-  parseQuotaFromDollars,
-} from '@/lib/format'
+import { formatNovelAIPercent, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -104,7 +100,7 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
-import type { ApiKey } from '../types'
+import type { ApiKey, TokenKeyKind } from '../types'
 import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
@@ -127,7 +123,14 @@ export function ApiKeysMutateDrawer({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
-  const { triggerRefresh } = useApiKeys()
+  const { triggerRefresh, activeKind, onKeyKindChange } = useApiKeys()
+  const [selectedCreateKind, setSelectedCreateKind] =
+    useState<TokenKeyKind>(activeKind)
+  let effectiveKeyKind: TokenKeyKind = selectedCreateKind
+  if (isUpdate) {
+    effectiveKeyKind = currentRow?.key_kind === 'novelai' ? 'novelai' : 'llm'
+  }
+  const isNovelAI = effectiveKeyKind === 'novelai'
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -180,7 +183,7 @@ export function ApiKeysMutateDrawer({
   })
 
   const models = modelsData?.data || []
-  const groups = useMemo<ApiKeyGroupOption[]>(
+  const allGroups = useMemo<ApiKeyGroupOption[]>(
     () =>
       Object.entries(groupsData?.data || {}).map(([key, info]) => ({
         value: key,
@@ -190,9 +193,28 @@ export function ApiKeysMutateDrawer({
       })),
     [groupsData, t]
   )
-  const backendHasAuto = groups.some((g) => g.value === 'auto')
+  const hasNovelAIGroup = allGroups.some(
+    (g) => g.value.toLowerCase() === 'novelai'
+  )
+  const novelAIGroupMissing =
+    isNovelAI && groupsFetched && !groupsFetching && !hasNovelAIGroup
+  const groups = useMemo<ApiKeyGroupOption[]>(
+    () =>
+      allGroups.filter((group) => {
+        const isGroupNovelAI = group.value.toLowerCase() === 'novelai'
+        return isNovelAI ? isGroupNovelAI : !isGroupNovelAI
+      }),
+    [allGroups, isNovelAI]
+  )
+  const backendHasAuto = !isNovelAI && groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
-    () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
+    () =>
+      groups
+        .filter(
+          (group) =>
+            group.value !== 'auto' && group.value.toLowerCase() !== 'novelai'
+        )
+        .map((g) => g.value),
     [groups]
   )
   const globalAutoGroups = useMemo(() => {
@@ -220,14 +242,21 @@ export function ApiKeysMutateDrawer({
 
   const form = useForm<ApiKeyFormValues>({
     resolver: zodResolver(schema),
-    defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
+    defaultValues: getApiKeyFormDefaultValues(
+      defaultUseAutoGroup && !isNovelAI,
+      effectiveKeyKind
+    ),
   })
 
   // Load existing data when updating
   useEffect(() => {
     if (!open) {
+      setSelectedCreateKind(activeKind)
       form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
+        getApiKeyFormDefaultValues(
+          defaultUseAutoGroup && !isNovelAI && backendHasAuto,
+          activeKind
+        )
       )
       setInitializedTarget(null)
       return
@@ -257,8 +286,14 @@ export function ApiKeysMutateDrawer({
         setInitializedTarget(target)
       }
     } else {
+      setSelectedCreateKind(activeKind)
+      const createHasAuto =
+        activeKind !== 'novelai' && allGroups.some((g) => g.value === 'auto')
       form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
+        getApiKeyFormDefaultValues(
+          defaultUseAutoGroup && createHasAuto,
+          activeKind
+        )
       )
       setInitializedTarget(target)
     }
@@ -267,6 +302,9 @@ export function ApiKeysMutateDrawer({
     isUpdate,
     currentRow,
     form,
+    activeKind,
+    allGroups,
+    isNovelAI,
     defaultUseAutoGroup,
     statusLoading,
     backendHasAuto,
@@ -287,9 +325,9 @@ export function ApiKeysMutateDrawer({
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
 
-  // Correct group after groups load: if the form value is not in available groups, fall back
+  // Correct group after groups load for LLM keys only; never rewrite novelai keys to default.
   useEffect(() => {
-    if (groups.length === 0) return
+    if (isNovelAI || groups.length === 0) return
     const currentGroup = selectedGroup
     if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
       const fallback =
@@ -303,7 +341,7 @@ export function ApiKeysMutateDrawer({
         form.setValue('cross_group_retry', false)
       }
     }
-  }, [groups, form, selectedGroup])
+  }, [isNovelAI, groups, form, selectedGroup])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
     setIsSubmitting(true)
@@ -350,6 +388,9 @@ export function ApiKeysMutateDrawer({
             })
           )
           onOpenChange(false)
+          if (data.key_kind !== activeKind && onKeyKindChange) {
+            onKeyKindChange(data.key_kind)
+          }
           triggerRefresh()
         }
       }
@@ -381,7 +422,6 @@ export function ApiKeysMutateDrawer({
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
-  const isNovelAI = isNovelAIGroup(selectedGroup)
   let quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
   let quotaPlaceholder = t('Enter quota in {{currency}}', {
     currency: currencyLabel,
@@ -429,6 +469,40 @@ export function ApiKeysMutateDrawer({
     previewRemainQuota
   )
 
+  const handleCreateKindChange = (value: string | null) => {
+    if (isUpdate || (value !== 'llm' && value !== 'novelai')) return
+    if (value === selectedCreateKind) return
+    setSelectedCreateKind(value)
+    form.setValue('key_kind', value, { shouldDirty: true })
+    if (value === 'novelai') {
+      form.setValue('group', 'novelai', { shouldDirty: true })
+      form.setValue('public_pool_type', 'novelai', { shouldDirty: true })
+      form.setValue('auto_groups', [], { shouldDirty: true })
+      form.setValue('auto_groups_mode', 'inherit', { shouldDirty: true })
+      form.setValue('cross_group_retry', false, { shouldDirty: true })
+      return
+    }
+    const llmHasAuto = allGroups.some((g) => g.value === 'auto')
+    const useAuto = defaultUseAutoGroup && llmHasAuto
+    const defaultLLMGroup =
+      allGroups.find((g) => g.value === 'default')?.value ??
+      allGroups.find((g) => g.value.toLowerCase() !== 'novelai')?.value ??
+      ''
+    form.setValue('group', useAuto ? 'auto' : defaultLLMGroup, {
+      shouldDirty: true,
+    })
+    form.setValue('public_pool_type', 'llm', { shouldDirty: true })
+    form.setValue('cross_group_retry', useAuto, { shouldDirty: true })
+  }
+
+  let keyTypeLabel = 'LLM (sk-)'
+  if (isNovelAI) {
+    keyTypeLabel =
+      isUpdate && currentRow?.key_prefix === 'sk-'
+        ? t('NovelAI (legacy sk-)')
+        : 'NovelAI (nai-)'
+  }
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
@@ -459,6 +533,38 @@ export function ApiKeysMutateDrawer({
                 icon={<KeyRound className='size-4' />}
                 iconTone='info'
               />
+              <FormItem>
+                <FormLabel htmlFor='api-key-type'>{t('Key Type')}</FormLabel>
+                {isUpdate ? (
+                  <FormControl>
+                    <Input
+                      id='api-key-type'
+                      readOnly
+                      disabled
+                      value={keyTypeLabel}
+                    />
+                  </FormControl>
+                ) : (
+                  <Select
+                    value={effectiveKeyKind}
+                    onValueChange={handleCreateKindChange}
+                  >
+                    <FormControl>
+                      <SelectTrigger id='api-key-type' className='w-full'>
+                        <SelectValue>{keyTypeLabel}</SelectValue>
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value='llm'>LLM (sk-)</SelectItem>
+                      <SelectItem value='novelai'>NovelAI (nai-)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+                <FormDescription>
+                  {t('API key type and prefix are permanent after creation.')}
+                </FormDescription>
+              </FormItem>
+
               <FormField
                 control={form.control}
                 name='name'
@@ -480,30 +586,41 @@ export function ApiKeysMutateDrawer({
                   <FormItem>
                     <FormLabel>{t('Group')}</FormLabel>
                     <FormControl>
-                      <ApiKeyGroupCombobox
-                        options={groups}
-                        value={field.value}
-                        onValueChange={(group) => {
-                          field.onChange(group)
-                          if (group === 'auto') {
-                            form.setValue('cross_group_retry', true, {
+                      {isNovelAI ? (
+                        <Input readOnly disabled value='novelai' />
+                      ) : (
+                        <ApiKeyGroupCombobox
+                          options={groups}
+                          value={field.value}
+                          onValueChange={(group) => {
+                            field.onChange(group)
+                            if (group === 'auto') {
+                              form.setValue('cross_group_retry', true, {
+                                shouldDirty: true,
+                              })
+                              return
+                            }
+                            form.setValue('cross_group_retry', false, {
                               shouldDirty: true,
                             })
-                            return
-                          }
-                          form.setValue('cross_group_retry', false, {
-                            shouldDirty: true,
-                          })
-                        }}
-                        placeholder={t('Select a group')}
-                      />
+                          }}
+                          placeholder={t('Select a group')}
+                        />
+                      )}
                     </FormControl>
+                    {novelAIGroupMissing ? (
+                      <p className='text-destructive text-xs'>
+                        {t(
+                          'The novelai group is not configured or unavailable for your account.'
+                        )}
+                      </p>
+                    ) : null}
                     <FormMessage />
                   </FormItem>
                 )}
               />
 
-              {selectedGroup === 'auto' && (
+              {!isNovelAI && selectedGroup === 'auto' && (
                 <FormField
                   control={form.control}
                   name='auto_groups'
@@ -544,7 +661,7 @@ export function ApiKeysMutateDrawer({
                 />
               )}
 
-              {selectedGroup === 'auto' && (
+              {!isNovelAI && selectedGroup === 'auto' && (
                 <FormField
                   control={form.control}
                   name='cross_group_retry'
@@ -729,7 +846,8 @@ export function ApiKeysMutateDrawer({
                       <FormItem>
                         <FormLabel>{t('Public key type')}</FormLabel>
                         <Select
-                          value={field.value}
+                          value={effectiveKeyKind}
+                          disabled
                           onValueChange={(value) => {
                             if (value === 'llm' || value === 'novelai') {
                               field.onChange(value)
@@ -750,7 +868,7 @@ export function ApiKeysMutateDrawer({
                         </Select>
                         <FormDescription>
                           {t(
-                            'Choose which public page shares this key: /balance/llm or /balance/novelai.'
+                            'Locked to match this API key kind (/balance/llm or /balance/novelai).'
                           )}
                         </FormDescription>
                         <FormMessage />
@@ -1093,7 +1211,7 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
+            disabled={!isFormInitialized || isSubmitting || novelAIGroupMissing}
             className='w-full sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}

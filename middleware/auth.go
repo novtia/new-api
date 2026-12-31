@@ -452,24 +452,61 @@ func TokenOrUserAuth() func(c *gin.Context) {
 	}
 }
 
+func parsePresentedTokenKey(raw string) (bareKey string, prefix string, parts []string) {
+	key := strings.TrimSpace(raw)
+	if len(key) >= 7 && strings.EqualFold(key[:7], "Bearer ") {
+		key = strings.TrimSpace(key[7:])
+	}
+	if stripped, ok := strings.CutPrefix(key, model.TokenKeyPrefixNovelAI); ok {
+		prefix = model.TokenKeyPrefixNovelAI
+		key = stripped
+	} else if stripped, ok := strings.CutPrefix(key, model.TokenKeyPrefixLLM); ok {
+		prefix = model.TokenKeyPrefixLLM
+		key = stripped
+	}
+	parts = strings.Split(key, "-")
+	return parts[0], prefix, parts
+}
+
+func presentedPrefixAllowed(presented string, token *model.Token) bool {
+	if token == nil {
+		return false
+	}
+	expected := token.EffectiveKeyPrefix()
+	if presented == "" {
+		return expected == model.TokenKeyPrefixLLM
+	}
+	return presented == expected
+}
+
+func RequireTokenKind(expectedKind string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if common.GetContextKeyString(c, constant.ContextKeyTokenKeyKind) != expectedKind {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "This API key cannot access this endpoint")
+			return
+		}
+		c.Next()
+	}
+}
+
 // TokenAuthReadOnly 宽松版本的令牌认证中间件，用于只读查询接口。
 // 只验证令牌 key 是否存在，不检查过期时间和额度。
 // 即使令牌已过期或已耗尽，也允许访问；已禁用的令牌会被拒绝。
 // 仍然检查令牌 IP 白名单和用户是否被封禁。
 func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		key := c.Request.Header.Get("Authorization")
-		if key == "" {
+		rawAuth := c.Request.Header.Get("Authorization")
+		if strings.TrimSpace(rawAuth) == "" {
 			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenNotProvided)))
 			c.Abort()
 			return
 		}
-		if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
-			key = strings.TrimSpace(key[7:])
+		key, presentedPrefix, _ := parsePresentedTokenKey(rawAuth)
+		if key == "" {
+			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
+			c.Abort()
+			return
 		}
-		key = strings.TrimPrefix(key, "sk-")
-		parts := strings.Split(key, "-")
-		key = parts[0]
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
@@ -479,6 +516,11 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 				common.SysLog(common.LogText("TokenAuthReadOnly GetTokenByKey database error: %s", err.Error()))
 				common.ApiErrorStatus(c, http.StatusInternalServerError, errors.New(common.TranslateMessage(c, i18n.MsgDatabaseError)))
 			}
+			c.Abort()
+			return
+		}
+		if !presentedPrefixAllowed(presentedPrefix, token) {
+			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
 			c.Abort()
 			return
 		}
@@ -521,21 +563,22 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		c.Set("id", token.UserId)
 		c.Set("token_id", token.Id)
 		c.Set("token_key", token.Key)
+		common.SetContextKey(c, constant.ContextKeyTokenKeyKind, token.EffectiveKeyKind())
 		c.Next()
 	}
 }
 
 func TokenAuth() func(c *gin.Context) {
-	return tokenAuth(true)
+	return tokenAuth(true, "")
 }
 
 // TokenAuthWithoutPoolLock 与 TokenAuth 执行相同的令牌、IP、分组与 Pin 校验，
 // 但不占用公益池的并发名额，适用于只读状态查询（如 GET /user/subscription）。
 func TokenAuthWithoutPoolLock() func(c *gin.Context) {
-	return tokenAuth(false)
+	return tokenAuth(false, "")
 }
 
-func tokenAuth(acquirePublicPool bool) func(c *gin.Context) {
+func tokenAuth(acquirePublicPool bool, expectedKind string) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
@@ -561,32 +604,18 @@ func tokenAuth(acquirePublicPool bool) func(c *gin.Context) {
 				c.Request.Header.Set("Authorization", "Bearer "+xGoogKey)
 			}
 		}
-		key := c.Request.Header.Get("Authorization")
-		parts := make([]string, 0)
-		if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
-			key = strings.TrimSpace(key[7:])
-		}
+		key, presentedPrefix, parts := parsePresentedTokenKey(c.Request.Header.Get("Authorization"))
 		if key == "" || key == "midjourney-proxy" {
-			key = c.Request.Header.Get("mj-api-secret")
-			if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
-				key = strings.TrimSpace(key[7:])
-			}
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
-		} else {
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
+			key, presentedPrefix, parts = parsePresentedTokenKey(c.Request.Header.Get("mj-api-secret"))
 		}
 		token, err := model.ValidateUserToken(key)
-		if token != nil {
-			id := c.GetInt("id")
-			if id == 0 {
-				c.Set("id", token.UserId)
-			}
-		}
 		if err != nil {
+			if token != nil {
+				id := c.GetInt("id")
+				if id == 0 {
+					c.Set("id", token.UserId)
+				}
+			}
 			if errors.Is(err, model.ErrDatabase) {
 				common.SysLog(common.LogText("TokenAuth ValidateUserToken database error: %s", err.Error()))
 				abortWithOpenAiMessage(c, http.StatusInternalServerError,
@@ -596,6 +625,18 @@ func tokenAuth(acquirePublicPool bool) func(c *gin.Context) {
 					common.TranslateMessage(c, i18n.MsgTokenInvalid))
 			}
 			return
+		}
+		if !presentedPrefixAllowed(presentedPrefix, token) {
+			abortWithOpenAiMessage(c, http.StatusUnauthorized,
+				common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
+		if expectedKind != "" && token.EffectiveKeyKind() != expectedKind {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "This API key cannot access this endpoint")
+			return
+		}
+		if id := c.GetInt("id"); id == 0 {
+			c.Set("id", token.UserId)
 		}
 
 		allowIps := token.GetIpLimits()
@@ -709,6 +750,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		c.Set("token_model_limit_enabled", false)
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
+	common.SetContextKey(c, constant.ContextKeyTokenKeyKind, token.EffectiveKeyKind())
 	common.SetContextKey(c, constant.ContextKeyTokenIsPublicPool, token.IsPublicPool || token.PoolParentId > 0)
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
 	if token.AutoGroups != "" {

@@ -306,7 +306,7 @@ function RequestPreview(props: {
 
       const realCurl = buildCurlCommand({
         endpoint: props.example.endpoint,
-        apiKey: `sk-${key}`,
+        apiKey: `${result.data?.key_prefix || 'sk-'}${key}`,
         model: props.example.model,
       })
       const copied = await copyToClipboard(realCurl)
@@ -482,9 +482,11 @@ export function OverviewDashboard() {
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'api-keys'],
+    queryKey: ['dashboard', 'overview', 'api-keys', 'llm'],
     queryFn: async () => {
-      const result = requireServerSuccess(await getApiKeys({ p: 1, size: 10 }))
+      const result = requireServerSuccess(
+        await getApiKeys({ p: 1, size: 10, kind: 'llm' })
+      )
       return result.success ? (result.data?.items ?? []) : []
     },
     staleTime: 60 * 1000,
@@ -603,7 +605,7 @@ export function OverviewDashboard() {
       keyName,
       keyId: preferredKey?.id,
       displayKey: preferredKey
-        ? formatDisplayKey(`sk-${preferredKey.key}`)
+        ? formatDisplayKey(`${preferredKey.key_prefix || 'sk-'}${preferredKey.key}`)
         : 'sk-...',
       ready,
     }

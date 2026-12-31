@@ -599,7 +599,7 @@ func claimPublicKey(user discordIdentity, ip, poolType string) (publicKeyTicket,
 		return zero, pkErrInternal
 	}
 	common.SysLog(fmt.Sprintf("public key: discord %s claimed %s token %d from pool %d (ip %s)", user.ID, poolType, child.Id, pool.Id, ip))
-	return publicKeyTicket{key: "sk-" + child.GetFullKey(), poolType: poolType, discordName: claim.DiscordName, dailyCap: child.DailyCapQuota, dailyCount: child.DailyCapCount, dailyImages: child.DailyCapImages}, ""
+	return publicKeyTicket{key: child.FormatDisplayKey(), poolType: poolType, discordName: claim.DiscordName, dailyCap: child.DailyCapQuota, dailyCount: child.DailyCapCount, dailyImages: child.DailyCapImages}, ""
 }
 
 func ticketForExistingClaim(existing *model.PublicKeyClaim, user discordIdentity) (publicKeyTicket, string) {
@@ -610,7 +610,7 @@ func ticketForExistingClaim(existing *model.PublicKeyClaim, user discordIdentity
 	if err != nil {
 		return publicKeyTicket{}, pkErrInternal
 	}
-	return publicKeyTicket{key: "sk-" + token.GetFullKey(), poolType: model.NormalizePublicPoolType(existing.PoolType), discordName: existing.DiscordName, existing: true, dailyCap: token.DailyCapQuota, dailyCount: token.DailyCapCount, dailyImages: token.DailyCapImages}, ""
+	return publicKeyTicket{key: token.FormatDisplayKey(), poolType: model.NormalizePublicPoolType(existing.PoolType), discordName: existing.DiscordName, existing: true, dailyCap: token.DailyCapQuota, dailyCount: token.DailyCapCount, dailyImages: token.DailyCapImages}, ""
 }
 
 // PublicKeyRedeem 用一次性票据换取 Key。

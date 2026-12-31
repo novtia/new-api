@@ -36,6 +36,7 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 type tokenRequest struct {
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
+	KeyKind    *string              `json:"key_kind"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
 	// 公益密钥开关，仅管理员可设置；未传表示保持原值。
@@ -63,7 +64,11 @@ func applyPoolLimits(c *gin.Context, target *model.Token, request *tokenRequest)
 		}
 		target.PublicPoolType = poolType
 	} else if target.PublicPoolType == "" {
-		target.PublicPoolType = model.PublicPoolTypeLLM
+		target.PublicPoolType = target.EffectiveKeyKind()
+	}
+	if target.PublicPoolType != target.EffectiveKeyKind() {
+		common.ApiErrorMsg(c, "Public key type must match the API key kind")
+		return false
 	}
 	if request.PoolQuotaPercent != nil {
 		if *request.PoolQuotaPercent < 0 || *request.PoolQuotaPercent > 100 {
@@ -149,6 +154,8 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	}
 	maskedToken := *token
 	maskedToken.Key = token.GetMaskedKey()
+	maskedToken.KeyKind = token.EffectiveKeyKind()
+	maskedToken.KeyPrefix = token.EffectiveKeyPrefix()
 	autoGroups, err := token.GetAutoGroups()
 	if err != nil {
 		common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
@@ -199,6 +206,10 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 		}
 		return true
 	}
+	if token.EffectiveKeyKind() != model.TokenKeyKindLLM {
+		common.ApiErrorMsg(c, "NovelAI keys cannot configure Auto groups")
+		return false
+	}
 
 	maxCount := setting.GetMaxTokenAutoGroups()
 	if len(groups) > maxCount {
@@ -213,6 +224,10 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 	}
 	seen := make(map[string]struct{}, len(groups))
 	for _, group := range groups {
+		if strings.EqualFold(strings.TrimSpace(group), model.TokenKeyKindNovelAI) {
+			common.ApiErrorMsg(c, "LLM keys cannot include the novelai group in Auto groups")
+			return false
+		}
 		if _, ok := seen[group]; ok {
 			common.ApiErrorT(c, "Auto group {{group}} is duplicated", map[string]any{"group": group})
 			return false
@@ -231,15 +246,36 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 	return true
 }
 
+func parseOptionalTokenKindQuery(c *gin.Context) (string, bool) {
+	rawKind := strings.TrimSpace(c.Query("kind"))
+	if rawKind == "" {
+		return "", true
+	}
+	kind, ok := model.ParseTokenKeyKind(rawKind)
+	if !ok {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid token kind"))
+		return "", false
+	}
+	return kind, true
+}
+
 func GetAllTokens(c *gin.Context) {
 	userId := c.GetInt("id")
+	keyKind, ok := parseOptionalTokenKindQuery(c)
+	if !ok {
+		return
+	}
 	pageInfo := common.GetPageQuery(c)
-	tokens, err := model.GetAllUserTokens(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	tokens, err := model.GetAllUserTokensByKind(userId, keyKind, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	total, _ := model.CountUserTokens(userId)
+	total, err := model.CountUserTokensByKind(userId, keyKind)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
 	common.ApiSuccess(c, pageInfo)
@@ -247,12 +283,16 @@ func GetAllTokens(c *gin.Context) {
 
 func SearchTokens(c *gin.Context) {
 	userId := c.GetInt("id")
+	keyKind, ok := parseOptionalTokenKindQuery(c)
+	if !ok {
+		return
+	}
 	keyword := c.Query("keyword")
 	token := c.Query("token")
 
 	pageInfo := common.GetPageQuery(c)
 
-	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	tokens, total, err := model.SearchUserTokensByKind(userId, keyKind, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -302,10 +342,12 @@ func GetTokenKey(c *gin.Context) {
 		return
 	}
 	params := tokenAuditParams(c)
-	params["id"], params["name"] = token.Id, token.Name
+	params["id"], params["name"], params["key_kind"] = token.Id, token.Name, token.EffectiveKeyKind()
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	common.ApiSuccess(c, gin.H{
-		"key": token.GetFullKey(),
+		"key":        token.GetFullKey(),
+		"key_kind":   token.EffectiveKeyKind(),
+		"key_prefix": token.EffectiveKeyPrefix(),
 	})
 }
 
@@ -331,26 +373,16 @@ func GetTokenStatus(c *gin.Context) {
 }
 
 func GetTokenUsage(c *gin.Context) {
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"message": "No Authorization header",
-		})
-		return
-	}
-
-	parts := strings.Split(authHeader, " ")
-	if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
+	tokenKey := c.GetString("token_key")
+	if tokenKey == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"success": false,
 			"message": "Invalid Bearer token",
 		})
 		return
 	}
-	tokenKey := parts[1]
 
-	token, err := model.GetTokenByKey(strings.TrimPrefix(tokenKey, "sk-"), false)
+	token, err := model.GetTokenByKey(tokenKey, false)
 	if err != nil {
 		common.SysError(common.LogText("failed to get token by key: %s", err.Error()))
 		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
@@ -365,6 +397,8 @@ func GetTokenUsage(c *gin.Context) {
 	data := gin.H{
 		"object":               "token_usage",
 		"name":                 token.Name,
+		"key_kind":             token.EffectiveKeyKind(),
+		"key_prefix":           token.EffectiveKeyPrefix(),
 		"total_granted":        token.RemainQuota + token.UsedQuota,
 		"total_used":           token.UsedQuota,
 		"total_available":      token.RemainQuota,
@@ -439,13 +473,54 @@ func AddToken(c *gin.Context) {
 		common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
 		return
 	}
-	if token.Group == "auto" {
-		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+	trimmedGroup := strings.TrimSpace(token.Group)
+	isNovelAIGroup := strings.EqualFold(trimmedGroup, model.TokenKeyKindNovelAI)
+	requestedPoolType := ""
+	if request.PublicPoolType != nil {
+		parsedPoolType, ok := model.ParsePublicPoolType(*request.PublicPoolType)
+		if !ok {
+			common.ApiErrorMsg(c, "Invalid public key type")
 			return
 		}
-	} else {
+		requestedPoolType = parsedPoolType
+	}
+	keyKind := model.TokenKeyKindLLM
+	if request.KeyKind != nil && strings.TrimSpace(*request.KeyKind) != "" {
+		parsedKind, ok := model.ParseTokenKeyKind(*request.KeyKind)
+		if !ok {
+			common.ApiErrorMsg(c, "Invalid token kind")
+			return
+		}
+		keyKind = parsedKind
+	} else if isNovelAIGroup || requestedPoolType == model.PublicPoolTypeNovelAI {
+		keyKind = model.TokenKeyKindNovelAI
+	}
+	token.KeyKind = keyKind
+	token.KeyPrefix = model.DefaultKeyPrefixForKind(keyKind)
+	if keyKind == model.TokenKeyKindNovelAI {
+		if trimmedGroup == "" {
+			trimmedGroup = model.TokenKeyKindNovelAI
+		} else if !isNovelAIGroup {
+			common.ApiErrorMsg(c, "NovelAI keys must use the novelai group")
+			return
+		}
+		token.Group = model.TokenKeyKindNovelAI
 		token.CrossGroupRetry = false
 		_ = token.SetAutoGroups(nil)
+	} else {
+		if isNovelAIGroup {
+			common.ApiErrorMsg(c, "LLM keys cannot use the novelai group")
+			return
+		}
+		token.Group = trimmedGroup
+		if token.Group == "auto" {
+			if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+				return
+			}
+		} else {
+			token.CrossGroupRetry = false
+			_ = token.SetAutoGroups(nil)
+		}
 	}
 	key, err := common.GenerateKey()
 	if err != nil {
@@ -457,6 +532,8 @@ func AddToken(c *gin.Context) {
 		UserId:             c.GetInt("id"),
 		Name:               token.Name,
 		Key:                key,
+		KeyKind:            token.KeyKind,
+		KeyPrefix:          token.KeyPrefix,
 		CreatedTime:        common.GetTimestamp(),
 		AccessedTime:       common.GetTimestamp(),
 		ExpiredTime:        token.ExpiredTime,
@@ -485,6 +562,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	params["id"] = cleanToken.Id
+	params["key_kind"] = cleanToken.KeyKind
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -501,7 +579,7 @@ func DeleteToken(c *gin.Context) {
 		return
 	}
 	params := tokenAuditParams(c)
-	params["id"], params["name"] = token.Id, token.Name
+	params["id"], params["name"], params["key_kind"] = token.Id, token.Name, token.EffectiveKeyKind()
 	err = token.Delete()
 	if err != nil {
 		common.ApiError(c, err)
@@ -549,6 +627,19 @@ func UpdateToken(c *gin.Context) {
 		return
 	}
 	params["name"] = cleanToken.Name
+	existingKind := cleanToken.EffectiveKeyKind()
+	params["key_kind"] = existingKind
+	if request.KeyKind != nil && strings.TrimSpace(*request.KeyKind) != "" {
+		requestedKind, ok := model.ParseTokenKeyKind(*request.KeyKind)
+		if !ok {
+			common.ApiErrorMsg(c, "Invalid token kind")
+			return
+		}
+		if requestedKind != existingKind {
+			common.ApiErrorMsg(c, "API key kind cannot be changed")
+			return
+		}
+	}
 	previous := *cleanToken
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
@@ -597,14 +688,30 @@ func UpdateToken(c *gin.Context) {
 				return
 			}
 		}
-		cleanToken.Group = token.Group
-		cleanToken.CrossGroupRetry = token.CrossGroupRetry
-		if token.Group != "auto" {
+		trimmedGroup := strings.TrimSpace(token.Group)
+		isNovelAIGroup := strings.EqualFold(trimmedGroup, model.TokenKeyKindNovelAI)
+		if existingKind == model.TokenKeyKindNovelAI {
+			if trimmedGroup != "" && !isNovelAIGroup {
+				common.ApiErrorMsg(c, "NovelAI keys must remain in the novelai group")
+				return
+			}
+			cleanToken.Group = model.TokenKeyKindNovelAI
 			cleanToken.CrossGroupRetry = false
 			_ = cleanToken.SetAutoGroups(nil)
-		} else if request.AutoGroups.Set {
-			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
+		} else {
+			if isNovelAIGroup {
+				common.ApiErrorMsg(c, "LLM keys cannot use the novelai group")
 				return
+			}
+			cleanToken.Group = trimmedGroup
+			cleanToken.CrossGroupRetry = token.CrossGroupRetry
+			if cleanToken.Group != "auto" {
+				cleanToken.CrossGroupRetry = false
+				_ = cleanToken.SetAutoGroups(nil)
+			} else if request.AutoGroups.Set {
+				if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
+					return
+				}
 			}
 		}
 	}
@@ -712,13 +819,18 @@ func GetTokenKeysBatch(c *gin.Context) {
 		return
 	}
 	keysMap := make(map[int]string)
+	prefixesMap := make(map[int]string)
+	kindCounts := make(map[string]int)
 	returnedIDs := make([]int, 0, len(tokens))
 	for _, t := range tokens {
 		keysMap[t.Id] = t.GetFullKey()
+		prefixesMap[t.Id] = t.EffectiveKeyPrefix()
+		kindCounts[t.EffectiveKeyKind()]++
 		returnedIDs = append(returnedIDs, t.Id)
 	}
 	params["count"] = len(tokens)
 	params["returned_ids"] = returnedIDs
+	params["key_kind_counts"] = kindCounts
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	common.ApiSuccess(c, gin.H{"keys": keysMap})
+	common.ApiSuccess(c, gin.H{"keys": keysMap, "prefixes": prefixesMap})
 }

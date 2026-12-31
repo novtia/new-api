@@ -196,6 +196,15 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
 
   const displayError = localInputError || props.queryError
 
+  let manualPlaceholder = props.savedKey
+    ? t('Paste another sk-...')
+    : t('Already have a key? Paste sk-...')
+  if (isNovelAI) {
+    manualPlaceholder = props.savedKey
+      ? t('Paste another nai-... (or legacy sk-...)')
+      : t('Already have a key? Paste nai-... (or legacy sk-...)')
+  }
+
   return (
     <section className='space-y-4' aria-labelledby='public-pool-key-heading'>
       <div className='border-border flex items-baseline justify-between gap-3 border-b pb-2.5'>
@@ -318,11 +327,7 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
                 setManualKey(event.target.value)
                 if (localInputError) setLocalInputError('')
               }}
-              placeholder={
-                props.savedKey
-                  ? t('Paste another sk-...')
-                  : t('Already have a key? Paste sk-...')
-              }
+              placeholder={manualPlaceholder}
               className='min-w-0 flex-1 font-mono'
               spellCheck={false}
               autoComplete='off'

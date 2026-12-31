@@ -479,6 +479,84 @@ it('keeps full mobile information without group or quota section headings', asyn
   }
 })
 
+it('uses server key_prefix for NovelAI keys and hides LLM-only row actions', async () => {
+  const naiKey = apiKeySchema.parse({
+    ...key,
+    id: 9,
+    name: 'nai-prod',
+    key_kind: 'novelai',
+    key_prefix: 'nai-',
+    group: 'novelai',
+  })
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.startsWith('/api/token/')) {
+      return { data: { success: true, data: { items: [naiKey], total: 1 } } }
+    }
+    return { data: { success: true, data: { novelai: { ratio: 1 } } } }
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        key: 'nai-bare-key-value',
+        key_kind: 'novelai',
+        key_prefix: 'nai-',
+      },
+    },
+  })
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData(['status'], {})
+  clients.push(client)
+  const root = createRootRoute()
+  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const keysRoute = createRoute({
+    getParentRoute: () => auth,
+    path: 'keys/',
+    component: () => (
+      <ApiKeysProvider activeKind='novelai'>
+        <ApiKeysTable kind='novelai' />
+        <Toaster />
+      </ApiKeysProvider>
+    ),
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([auth.addChildren([keysRoute])]),
+    history: createMemoryHistory({ initialEntries: ['/keys/?kind=novelai'] }),
+  })
+  await router.load()
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+
+  await screen.findByText('nai-prod')
+  expect(screen.getByText('nai-demo********1234')).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  expect(
+    screen.queryByRole('menuitem', { name: 'Copy Connection Info' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('menuitem', { name: 'CC Switch' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('menuitem', { name: 'Chat' })
+  ).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('menuitem', { name: 'Copy Key' }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/token/9/key'))
+  await waitFor(() =>
+    expect(copy).toHaveBeenCalledWith('nai-nai-bare-key-value')
+  )
+})
+
 it('keeps mobile quota readable and opens complete model and IP restrictions by tapping', async () => {
   const matchMedia = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({

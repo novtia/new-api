@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -45,8 +46,8 @@ func setupNovelAISubscriptionTest(t *testing.T) {
 	common.MemoryCacheEnabled = true
 	model.ResetPoolLinkCache()
 
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","novelai":"NovelAI"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"novelai":1}`))
 }
 
 func newNovelAISubscriptionRouter() *gin.Engine {
@@ -81,23 +82,31 @@ func TestNovelAISubscriptionPassthroughAndPoolConcurrency(t *testing.T) {
 	require.NoError(t, model.DB.Create(user).Error)
 
 	pool := &model.Token{
-		UserId:       user.Id,
-		Key:          "pool" + common.GetRandomString(16),
-		Name:         "pool",
-		Status:       common.TokenStatusEnabled,
-		ExpiredTime:  -1,
-		RemainQuota:  50000,
-		IsPublicPool: true,
+		UserId:         user.Id,
+		Key:            "pool" + common.GetRandomString(16),
+		KeyKind:        model.TokenKeyKindNovelAI,
+		KeyPrefix:      model.TokenKeyPrefixNovelAI,
+		Group:          "novelai",
+		Name:           "pool",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		RemainQuota:    50000,
+		IsPublicPool:   true,
+		PublicPoolType: model.PublicPoolTypeNovelAI,
 	}
 	require.NoError(t, model.DB.Create(pool).Error)
 	child := &model.Token{
 		UserId:         user.Id,
 		Key:            "child" + common.GetRandomString(16),
+		KeyKind:        model.TokenKeyKindNovelAI,
+		KeyPrefix:      model.TokenKeyPrefixNovelAI,
+		Group:          "novelai",
 		Name:           "child",
 		Status:         common.TokenStatusEnabled,
 		ExpiredTime:    -1,
 		UnlimitedQuota: true,
 		PoolParentId:   pool.Id,
+		PublicPoolType: model.PublicPoolTypeNovelAI,
 		DailyCapQuota:  10000,
 	}
 	require.NoError(t, model.DB.Create(child).Error)
@@ -111,7 +120,7 @@ func TestNovelAISubscriptionPassthroughAndPoolConcurrency(t *testing.T) {
 		Name:     "novelai-official",
 		BaseURL:  common.GetPointer(upstream.URL),
 		Models:   "nai-diffusion-5-full,nai-diffusion-5-curated",
-		Group:    "default",
+		Group:    "novelai",
 		Priority: &priority,
 		Weight:   &weight,
 		ChannelInfo: model.ChannelInfo{
@@ -133,7 +142,7 @@ func TestNovelAISubscriptionPassthroughAndPoolConcurrency(t *testing.T) {
 
 	r := newNovelAISubscriptionRouter()
 	req := httptest.NewRequest(http.MethodGet, "/user/subscription", nil)
-	req.Header.Set("Authorization", "Bearer sk-"+child.Key)
+	req.Header.Set("Authorization", "Bearer nai-"+child.Key)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
@@ -178,6 +187,9 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 	adminToken := &model.Token{
 		UserId:         admin.Id,
 		Key:            "adm" + common.GetRandomString(16),
+		KeyKind:        model.TokenKeyKindNovelAI,
+		KeyPrefix:      model.TokenKeyPrefixNovelAI,
+		Group:          "novelai",
 		Name:           "admin-key",
 		Status:         common.TokenStatusEnabled,
 		ExpiredTime:    -1,
@@ -188,6 +200,9 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 	restrictedToken := &model.Token{
 		UserId:             admin.Id,
 		Key:                "lim" + common.GetRandomString(16),
+		KeyKind:            model.TokenKeyKindNovelAI,
+		KeyPrefix:          model.TokenKeyPrefixLLM,
+		Group:              "novelai",
 		Name:               "restricted-key",
 		Status:             common.TokenStatusEnabled,
 		ExpiredTime:        -1,
@@ -206,7 +221,7 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 		Name:     "novelai-bad",
 		BaseURL:  common.GetPointer(badUpstream.URL),
 		Models:   "nai-diffusion-5-full",
-		Group:    "default",
+		Group:    "novelai",
 		Priority: &highPrio,
 	}
 	chGood := &model.Channel{
@@ -216,7 +231,7 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 		Name:     "novelai-good",
 		BaseURL:  common.GetPointer(goodUpstream.URL),
 		Models:   "nai-diffusion-5-full",
-		Group:    "default",
+		Group:    "novelai",
 		Priority: &lowPrio,
 	}
 	chOpenAI := &model.Channel{
@@ -240,7 +255,7 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 
 	t.Run("falls back to secondary NovelAI channel when primary returns 401", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/user/subscription", nil)
-		req.Header.Set("Authorization", "Bearer sk-"+adminToken.Key)
+		req.Header.Set("Authorization", "Bearer nai-"+adminToken.Key)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -250,7 +265,7 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 
 	t.Run("admin pin hits exact channel and forwards upstream error", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/user/subscription", nil)
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer sk-%s-%d", adminToken.Key, chBad.Id))
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer nai-%s-%d", adminToken.Key, chBad.Id))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -260,7 +275,7 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 
 	t.Run("admin pin to non-NovelAI channel is rejected", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/user/subscription", nil)
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer sk-%s-%d", adminToken.Key, chOpenAI.Id))
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer nai-%s-%d", adminToken.Key, chOpenAI.Id))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -268,7 +283,7 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 		assert.Contains(t, strings.ToLower(rec.Body.String()), "novelai")
 	})
 
-	t.Run("token model limits forbid channels with no allowed NovelAI model", func(t *testing.T) {
+	t.Run("token model limits forbid channels with no allowed NovelAI model (legacy sk- prefix)", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/user/subscription", nil)
 		req.Header.Set("Authorization", "Bearer sk-"+restrictedToken.Key)
 		rec := httptest.NewRecorder()
@@ -276,4 +291,156 @@ func TestNovelAISubscriptionFallbackPinAndModelLimits(t *testing.T) {
 
 		require.Equal(t, http.StatusForbidden, rec.Code)
 	})
+}
+
+func TestTokenKindManagementAndUpstreamSubscriptions(t *testing.T) {
+	setupNovelAISubscriptionTest(t)
+	gin.SetMode(gin.TestMode)
+
+	admin := &model.User{Username: "nai_mgr", Password: "password", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "nai-mgr", Quota: 100000}
+	require.NoError(t, model.DB.Create(admin).Error)
+
+	var seenCookie string
+	multiUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("Authorization") {
+		case "Bearer pst-key-1":
+			_, _ = w.Write([]byte(`{"tier":3,"active":true,"trainingStepsLeft":{"fixedTrainingStepsLeft":9000,"purchasedTrainingSteps":120},"usage":{"percent":64,"isNegative":false}}`))
+		case "Bearer pst-key-2":
+			_, _ = w.Write([]byte(`{"tier":3,"active":true,"trainingStepsLeft":{"fixedTrainingStepsLeft":8000,"purchasedTrainingSteps":50}}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(multiUpstream.Close)
+
+	failUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"message":"secret-leak"}`))
+	}))
+	t.Cleanup(failUpstream.Close)
+
+	chMulti := &model.Channel{
+		Type:           constant.ChannelTypeNovelAI,
+		Key:            "pst-key-1\npst-key-2",
+		Status:         common.ChannelStatusEnabled,
+		Name:           "novelai-multi",
+		BaseURL:        common.GetPointer(multiUpstream.URL),
+		Group:          "novelai",
+		HeaderOverride: common.GetPointer(`{"Cookie":"{header.cookie}"}`),
+		ChannelInfo:    model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling},
+	}
+	chFail := &model.Channel{
+		Type:    constant.ChannelTypeNovelAI,
+		Key:     "pst-bad-secret",
+		Status:  common.ChannelStatusEnabled,
+		Name:    "novelai-fail",
+		BaseURL: common.GetPointer(failUpstream.URL),
+		Group:   "novelai",
+	}
+	require.NoError(t, model.DB.Create(chMulti).Error)
+	require.NoError(t, model.DB.Create(chFail).Error)
+	model.InitChannelCache()
+
+	r := gin.New()
+	asAdmin := func(c *gin.Context) {
+		c.Set("id", admin.Id)
+		c.Set("role", admin.Role)
+		c.Set("group", admin.Group)
+		c.Next()
+	}
+	r.POST("/api/token/", asAdmin, AddToken)
+	r.PUT("/api/token/", asAdmin, UpdateToken)
+	r.POST("/api/token/batch/keys", asAdmin, GetTokenKeysBatch)
+	r.GET("/api/token/novelai/subscription", asAdmin, GetNovelAIUpstreamSubscriptions)
+	r.GET("/api/usage/token/", middleware.TokenAuthReadOnly(), GetTokenUsage)
+
+	postJSON := func(method, target, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "admin_session=top-secret")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reject cross-kind creation.
+	assert.Contains(t, postJSON(http.MethodPost, "/api/token/", `{"name":"bad-llm","key_kind":"llm","group":"novelai","unlimited_quota":true}`).Body.String(), `"success":false`)
+	assert.Contains(t, postJSON(http.MethodPost, "/api/token/", `{"name":"bad-nai","key_kind":"novelai","group":"default","unlimited_quota":true}`).Body.String(), `"success":false`)
+	assert.Contains(t, postJSON(http.MethodPost, "/api/token/", `{"name":"bad-auto","key_kind":"llm","group":"auto","auto_groups":["novelai"],"unlimited_quota":true}`).Body.String(), `"success":false`)
+
+	// Create valid LLM and NovelAI keys.
+	assert.Contains(t, postJSON(http.MethodPost, "/api/token/", `{"name":"ok-llm","key_kind":"llm","group":"default","unlimited_quota":true}`).Body.String(), `"success":true`)
+	assert.Contains(t, postJSON(http.MethodPost, "/api/token/", `{"name":"ok-nai","key_kind":"novelai","remain_quota":10000,"unlimited_quota":false}`).Body.String(), `"success":true`)
+
+	var llmTok, naiTok model.Token
+	require.NoError(t, model.DB.Where("name = ?", "ok-llm").Take(&llmTok).Error)
+	require.NoError(t, model.DB.Where("name = ?", "ok-nai").Take(&naiTok).Error)
+	assert.Equal(t, model.TokenKeyPrefixLLM, llmTok.KeyPrefix)
+	assert.Equal(t, model.TokenKeyPrefixNovelAI, naiTok.KeyPrefix)
+	assert.Equal(t, "novelai", naiTok.Group)
+
+	// Reject changing key_kind or group across kinds; status_only still works.
+	assert.Contains(t, postJSON(http.MethodPut, "/api/token/", fmt.Sprintf(`{"id":%d,"name":"ok-nai","key_kind":"llm","group":"novelai","remain_quota":10000}`, naiTok.Id)).Body.String(), `"success":false`)
+	assert.Contains(t, postJSON(http.MethodPut, "/api/token/", fmt.Sprintf(`{"id":%d,"name":"ok-nai","group":"default","remain_quota":10000}`, naiTok.Id)).Body.String(), `"success":false`)
+	assert.Contains(t, postJSON(http.MethodPut, "/api/token/?status_only=true", fmt.Sprintf(`{"id":%d,"status":%d}`, naiTok.Id, common.TokenStatusDisabled)).Body.String(), `"success":true`)
+	assert.Contains(t, postJSON(http.MethodPut, "/api/token/?status_only=true", fmt.Sprintf(`{"id":%d,"status":%d}`, naiTok.Id, common.TokenStatusEnabled)).Body.String(), `"success":true`)
+
+	// Toggling public pool ON without public_pool_type defaults to novelai for NovelAI keys.
+	toggleRec := postJSON(http.MethodPut, "/api/token/", fmt.Sprintf(`{"id":%d,"name":"ok-nai","group":"novelai","remain_quota":10000,"is_public_pool":true}`, naiTok.Id))
+	assert.Contains(t, toggleRec.Body.String(), `"success":true`)
+	require.NoError(t, model.DB.First(&naiTok, naiTok.Id).Error)
+	assert.Equal(t, model.PublicPoolTypeNovelAI, naiTok.PublicPoolType)
+
+	// Batch keys returns matching prefixes.
+	batchRec := postJSON(http.MethodPost, "/api/token/batch/keys", fmt.Sprintf(`{"ids":[%d,%d]}`, llmTok.Id, naiTok.Id))
+	var batchResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Keys     map[string]string `json:"keys"`
+			Prefixes map[string]string `json:"prefixes"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(batchRec.Body.Bytes(), &batchResp))
+	require.True(t, batchResp.Success)
+	assert.Equal(t, "sk-", batchResp.Data.Prefixes[fmt.Sprint(llmTok.Id)])
+	assert.Equal(t, "nai-", batchResp.Data.Prefixes[fmt.Sprint(naiTok.Id)])
+
+	// GetTokenUsage works with nai- prefixed key and reports key_kind/key_prefix.
+	usageRec := httptest.NewRecorder()
+	usageReq := httptest.NewRequest(http.MethodGet, "/api/usage/token/", nil)
+	usageReq.Header.Set("Authorization", "Bearer nai-"+naiTok.Key)
+	r.ServeHTTP(usageRec, usageReq)
+	require.Equal(t, http.StatusOK, usageRec.Code)
+	assert.Contains(t, usageRec.Body.String(), `"key_kind":"novelai"`)
+	assert.Contains(t, usageRec.Body.String(), `"key_prefix":"nai-"`)
+
+	// Admin upstream subscription probe covers multi-key channels, strips browser headers, and sanitizes errors.
+	subRec := postJSON(http.MethodGet, "/api/token/novelai/subscription", "")
+	require.Equal(t, http.StatusOK, subRec.Code)
+	assert.NotContains(t, subRec.Body.String(), "secret-leak")
+	assert.NotContains(t, subRec.Body.String(), "pst-bad-secret")
+	assert.NotEqual(t, "admin_session=top-secret", seenCookie)
+
+	var subResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items []NovelAIUpstreamSubscriptionItem `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
+	require.True(t, subResp.Success)
+	require.Len(t, subResp.Data.Items, 3)
+
+	assert.Equal(t, 1, subResp.Data.Items[0].KeyIndex)
+	assert.Equal(t, 2, subResp.Data.Items[0].EnabledKeyCount)
+	require.NotNil(t, subResp.Data.Items[0].OpusPercent)
+	assert.Equal(t, 64, *subResp.Data.Items[0].OpusPercent)
+
+	assert.Equal(t, 2, subResp.Data.Items[1].KeyIndex)
+	require.NotNil(t, subResp.Data.Items[1].OpusPercent)
+	assert.Equal(t, 80, *subResp.Data.Items[1].OpusPercent)
+
+	assert.Equal(t, "upstream_auth_failed", subResp.Data.Items[2].Error)
 }
