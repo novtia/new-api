@@ -87,6 +87,17 @@ export interface OfficialPoolSummary {
   updated_at: number
 }
 
+export interface NovelAIPoolRecentCall {
+  id: number
+  created_at: number
+  user_name: string
+  model_name: string
+  image_size: string
+  image_count: number
+  use_time: number
+  billing_source: string
+}
+
 export interface SharedPoolSummary {
   master_key_configured: boolean
   routing_mode: ContributionRoutingMode
@@ -105,6 +116,8 @@ export interface SharedPoolSummary {
   total_available_anlas: number
   total_served_requests: number
   total_served_images: number
+  queued_count?: number
+  active_slots?: number
   official_pool?: OfficialPoolSummary | null
   contributors: SharedPoolContributorItem[]
   anonymous_bucket?: AnonymousBucketSummary | null

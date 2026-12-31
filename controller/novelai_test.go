@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -45,6 +46,10 @@ func setupNovelAISubscriptionTest(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Token{}, &model.PublicKeyClaim{}, &model.NovelAIContributedKey{}))
 	common.MemoryCacheEnabled = true
 	model.ResetPoolLinkCache()
+	officialNovelAIPoolCache.mu.Lock()
+	officialNovelAIPoolCache.expiresAt = time.Time{}
+	officialNovelAIPoolCache.raw = nil
+	officialNovelAIPoolCache.mu.Unlock()
 
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","novelai":"NovelAI"}`))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"novelai":1}`))
@@ -82,17 +87,18 @@ func TestNovelAISubscriptionPassthroughAndPoolConcurrency(t *testing.T) {
 	require.NoError(t, model.DB.Create(user).Error)
 
 	pool := &model.Token{
-		UserId:         user.Id,
-		Key:            "pool" + common.GetRandomString(16),
-		KeyKind:        model.TokenKeyKindNovelAI,
-		KeyPrefix:      model.TokenKeyPrefixNovelAI,
-		Group:          "novelai",
-		Name:           "pool",
-		Status:         common.TokenStatusEnabled,
-		ExpiredTime:    -1,
-		RemainQuota:    50000,
-		IsPublicPool:   true,
-		PublicPoolType: model.PublicPoolTypeNovelAI,
+		UserId:           user.Id,
+		Key:              "pool" + common.GetRandomString(16),
+		KeyKind:          model.TokenKeyKindNovelAI,
+		KeyPrefix:        model.TokenKeyPrefixNovelAI,
+		Group:            "novelai",
+		Name:             "pool",
+		Status:           common.TokenStatusEnabled,
+		ExpiredTime:      -1,
+		RemainQuota:      50000,
+		IsPublicPool:     true,
+		PublicPoolType:   model.PublicPoolTypeNovelAI,
+		PoolQuotaPercent: 50,
 	}
 	require.NoError(t, model.DB.Create(pool).Error)
 	child := &model.Token{
@@ -147,8 +153,16 @@ func TestNovelAISubscriptionPassthroughAndPoolConcurrency(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, "Bearer pst-upstream-secret-2", gotAuth)
-	assert.JSONEq(t, `{"tier":3,"active":true,"expiresAt":1800000000,"trainingStepsLeft":{"fixedTrainingStepsLeft":9000,"purchasedTrainingSteps":120},"usage":{"percent":64,"purchasedPercent":114,"isNegative":false}}`, rec.Body.String())
+	assert.NotEmpty(t, gotAuth)
+	// Public pool subscription aggregates both enabled channel keys with PoolQuotaPercent=50:
+	// 2 * (64+114) * 50% = 178 -> percent=100, purchasedPercent=78; 2 * (9000+120) * 50% = 9120.
+	// Raw owner metadata such as expiresAt is stripped.
+	assert.NotContains(t, rec.Body.String(), "expiresAt")
+	assert.Contains(t, rec.Body.String(), `"shared_pool":true`)
+	assert.Contains(t, rec.Body.String(), `"online_keys":2`)
+	assert.Contains(t, rec.Body.String(), `"fixedTrainingStepsLeft":9120`)
+	assert.Contains(t, rec.Body.String(), `"percent":100`)
+	assert.Contains(t, rec.Body.String(), `"purchasedPercent":78`)
 
 	// Polling index must remain untouched by the read-only subscription check.
 	cachedInfo, err := model.CacheGetChannelInfo(ch.Id)

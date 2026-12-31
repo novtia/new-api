@@ -3,8 +3,10 @@ package middleware
 import (
 	"bytes"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"strings"
 	"testing"
 
@@ -399,4 +401,98 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
 	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
 	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
+}
+
+func TestGetModelRequestHandlesNovelAIMultipart(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	makeMultipart := func(boundary string, requestParts ...string) []byte {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		require.NoError(t, mw.SetBoundary(boundary))
+		imgHeader := make(textproto.MIMEHeader)
+		imgHeader.Set("Content-Disposition", `form-data; name="image"; filename="blob"`)
+		imgHeader.Set("Content-Type", "image/png")
+		w, err := mw.CreatePart(imgHeader)
+		require.NoError(t, err)
+		_, err = w.Write([]byte("png-bytes"))
+		require.NoError(t, err)
+		for _, payload := range requestParts {
+			reqHeader := make(textproto.MIMEHeader)
+			reqHeader.Set("Content-Disposition", `form-data; name="request"; filename="blob"`)
+			reqHeader.Set("Content-Type", "application/json")
+			rw, err := mw.CreatePart(reqHeader)
+			require.NoError(t, err)
+			_, err = rw.Write([]byte(payload))
+			require.NoError(t, err)
+		}
+		require.NoError(t, mw.Close())
+		return buf.Bytes()
+	}
+
+	const boundary = "----WebKitFormBoundaryDist1234"
+	cases := []struct {
+		name        string
+		path        string
+		contentType string
+		body        []byte
+		wantModel   string
+		wantErr     string
+	}{
+		{
+			name:        "multipart generate-image-stream extracts model",
+			path:        "/ai/generate-image-stream",
+			contentType: "multipart/form-data; boundary=" + boundary,
+			body:        makeMultipart(boundary, `{"model":"nai-diffusion-5-full","parameters":{"width":832,"height":1216}}`),
+			wantModel:   "nai-diffusion-5-full",
+		},
+		{
+			name:        "mixed-case multipart upscale extracts model",
+			path:        "/ai/upscale",
+			contentType: "Multipart/Form-Data; boundary=" + boundary,
+			body:        makeMultipart(boundary, `{"model":"nai-diffusion-5-curated","image":"image"}`),
+			wantModel:   "nai-diffusion-5-curated",
+		},
+		{
+			name:        "json with charset extracts model",
+			path:        "/ai/generate-image-stream",
+			contentType: "Application/JSON; charset=utf-8",
+			body:        []byte(`{"model":"nai-diffusion-5-full","parameters":{"width":832,"height":1216}}`),
+			wantModel:   "nai-diffusion-5-full",
+		},
+		{
+			name:        "duplicate request part rejected",
+			path:        "/ai/generate-image-stream",
+			contentType: "multipart/form-data; boundary=" + boundary,
+			body:        makeMultipart(boundary, `{"model":"a"}`, `{"model":"b"}`),
+			wantErr:     "duplicate request part",
+		},
+		{
+			name:        "duplicate model key rejected",
+			path:        "/ai/generate-image-stream",
+			contentType: "multipart/form-data; boundary=" + boundary,
+			body:        makeMultipart(boundary, `{"model":"a","model":"b"}`),
+			wantErr:     "provided once",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", tc.contentType)
+			req, shouldSelect, err := getModelRequest(c)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, shouldSelect)
+			assert.Equal(t, tc.wantModel, req.Model)
+
+			// Body must remain readable for downstream validation and forwarding.
+			jsonBody, _, _, readErr := common.ReadNovelAIRequestJSON(c)
+			require.NoError(t, readErr)
+			assert.Contains(t, string(jsonBody), tc.wantModel)
+		})
+	}
 }

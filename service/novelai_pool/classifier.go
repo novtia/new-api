@@ -178,13 +178,16 @@ func hasNonEmptyNode(node gjson.Result) bool {
 func countReferenceSignals(root, params gjson.Result) (bool, int) {
 	keys := []string{
 		"reference_image_multiple",
+		"reference_image_multiple_cached",
 		"reference_information_extracted_multiple",
 		"reference_strength_multiple",
 		"director_reference_images",
+		"director_reference_images_cached",
 		"director_reference_descriptions",
 		"character_reference",
 		"vibe_transfer",
 		"reference_image",
+		"reference_image_cache_secret_key",
 	}
 	found := false
 	maxItems := 0
@@ -313,7 +316,11 @@ func ClassifyRequest(path string, body []byte) (RequestClass, error) {
 	class.HasImg2Img = class.Action == "img2img" ||
 		class.Action == "infill" ||
 		hasNonEmptyNode(params.Get("image")) ||
+		hasNonEmptyNode(params.Get("image_cache_secret_key")) ||
 		hasNonEmptyNode(params.Get("mask")) ||
+		hasNonEmptyNode(params.Get("mask_cache_secret_key")) ||
+		hasNonEmptyNode(root.Get("image")) ||
+		hasNonEmptyNode(root.Get("mask")) ||
 		hasNonEmptyNode(params.Get("inpaintImg2ImgStrength")) ||
 		class.UpscaledEnhance
 	class.HasReferences, class.ReferenceCount = countReferenceSignals(root, params)

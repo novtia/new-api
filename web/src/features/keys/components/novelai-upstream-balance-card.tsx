@@ -157,6 +157,14 @@ export function NovelAIUpstreamBalanceCard() {
                         )}
                       >
                         {formatNumber(item.opus_percent, locale)}%
+                        {item.purchased_usage_percent != null &&
+                        item.purchased_usage_percent > 0 ? (
+                          <span className='text-muted-foreground ml-1 font-normal'>
+                            ({t('Extra')} +
+                            {formatNumber(item.purchased_usage_percent, locale)}
+                            %)
+                          </span>
+                        ) : null}
                       </span>
                     </div>
                     <Progress

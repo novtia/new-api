@@ -23,6 +23,7 @@ import type {
   ContributionCreateInput,
   ContributionPolicyInput,
   MyContributionItem,
+  NovelAIPoolRecentCall,
   SharedPoolSummary,
 } from './contribution-types'
 
@@ -37,6 +38,16 @@ export const sharedPoolQueryKeys = {
   all: ['novelai-shared-pool'] as const,
   summary: () => [...sharedPoolQueryKeys.all, 'summary'] as const,
   mine: () => [...sharedPoolQueryKeys.all, 'mine'] as const,
+  recentCalls: () => [...sharedPoolQueryKeys.all, 'recent-calls'] as const,
+}
+
+export async function fetchNovelAIPoolRecentCalls(): Promise<
+  NovelAIPoolRecentCall[]
+> {
+  const res = await api.get('/api/novelai/pool/recent-calls', poolReqConfig)
+  const payload = requireServerSuccess(res.data)
+  const data = payload.data as { items?: NovelAIPoolRecentCall[] } | undefined
+  return data?.items ?? []
 }
 
 export async function fetchSharedPoolSummary(): Promise<SharedPoolSummary> {

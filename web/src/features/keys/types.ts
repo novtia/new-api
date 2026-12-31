@@ -116,6 +116,7 @@ export interface NovelAIUpstreamSubscriptionItem {
   purchased_training_steps: number | null
   opus_percent: number | null
   usage_percent: number | null
+  purchased_usage_percent: number | null
   is_negative: boolean | null
   error: string
 }

@@ -138,11 +138,7 @@ func loadNovelAILimits() novelAILimits {
 // pool accounting. The original body is what reaches the upstream; this view
 // only carries the fields those need.
 func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
-	storage, err := common.GetBodyStorage(c)
-	if err != nil {
-		return nil, err
-	}
-	body, err := storage.Bytes()
+	body, partSizes, isMultipart, err := common.ReadNovelAIRequestJSON(c)
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +166,9 @@ func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
 		if image.Type != gjson.String || strings.TrimSpace(image.String()) == "" {
 			return nil, errors.New("image is required")
 		}
+		if isMultipart && partSizes[strings.TrimSpace(image.String())] <= 0 {
+			return nil, errors.New("image part is required")
+		}
 		return &dto.ImageRequest{
 			Model: model,
 			N:     common.GetPointer(uint(1)),
@@ -183,6 +182,9 @@ func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
 		image := gjson.GetBytes(body, "image")
 		if image.Type != gjson.String || strings.TrimSpace(image.String()) == "" {
 			return nil, errors.New("image is required")
+		}
+		if isMultipart && partSizes[strings.TrimSpace(image.String())] <= 0 {
+			return nil, errors.New("image part is required")
 		}
 		if infoExtracted := gjson.GetBytes(body, "information_extracted"); infoExtracted.Exists() {
 			val := infoExtracted.Float()

@@ -120,6 +120,32 @@ export async function startDiscordPublicKeyClaim(
   throw new PublicPoolApiError(code, { code, status: response.status })
 }
 
+export async function claimPublicKeyWithSession(
+  poolType: PublicPoolType,
+  turnstileToken?: string
+): Promise<RedeemPublicKeyResponse> {
+  const query = turnstileToken
+    ? `?turnstile=${encodeURIComponent(turnstileToken)}`
+    : ''
+  const response = await fetch(`/api/public_key/claim${query}`, {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    referrerPolicy: 'no-referrer',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pool_type: poolType }),
+  })
+  const body = await readJsonSafe<RedeemPublicKeyResponse>(response)
+  if (response.ok && body?.success && body.data) {
+    return body.data
+  }
+  const code = extractErrorCode(
+    body,
+    response.status === 401 ? 'unauthorized' : 'internal'
+  )
+  throw new PublicPoolApiError(code, { code, status: response.status })
+}
+
 export function redeemPublicKeyTicket(
   ticket: string
 ): Promise<RedeemPublicKeyResponse> {

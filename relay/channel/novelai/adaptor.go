@@ -45,7 +45,9 @@ var ModelList = []string{
 	"nai-diffusion-furry-3",
 }
 
-type Adaptor struct{}
+type Adaptor struct {
+	multipartContentType string
+}
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {}
 
@@ -64,7 +66,13 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 		return errors.New("novelai adaptor: api key is required")
 	}
 	req.Set("Authorization", "Bearer "+info.ApiKey)
-	req.Set("Content-Type", "application/json")
+	if a.multipartContentType != "" {
+		req.Set("Content-Type", a.multipartContentType)
+	} else if ct := c.Request.Header.Get("Content-Type"); common.IsMultipartFormData(ct) {
+		req.Set("Content-Type", ct)
+	} else {
+		req.Set("Content-Type", "application/json")
+	}
 	path, _, _ := strings.Cut(info.RequestURLPath, "?")
 	switch {
 	case info.IsStream:
@@ -83,9 +91,32 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 // the mapped model name. A top-level "n" is removed because it is not a
 // NovelAI field and would otherwise be read as the billing quantity.
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
+	a.multipartContentType = ""
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
 		return nil, err
+	}
+	contentType := c.Request.Header.Get("Content-Type")
+	if common.IsMultipartFormData(contentType) {
+		reader, err := storage.NewReader()
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		buf, outContentType, err := common.RewriteNovelAIMultipart(reader, contentType, func(body []byte) ([]byte, error) {
+			if body, err = sjson.SetBytes(body, "model", request.Model); err != nil {
+				return nil, err
+			}
+			if body, err = sjson.DeleteBytes(body, "n"); err != nil {
+				return nil, err
+			}
+			return body, nil
+		})
+		if err != nil {
+			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		a.multipartContentType = outContentType
+		return buf, nil
 	}
 	body, err := storage.Bytes()
 	if err != nil {

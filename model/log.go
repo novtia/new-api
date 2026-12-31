@@ -145,6 +145,25 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	return logs, err
 }
 
+// GetPublicPoolConsumeLogs returns the most recent consume logs for the given
+// public-pool token IDs without formatting caller-specific fields.
+func GetPublicPoolConsumeLogs(tokenIDs []int, limit int) (logs []*Log, err error) {
+	if len(tokenIDs) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	order := "id desc"
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		order = clickHouseLogOrder("")
+	}
+	err = LOG_DB.Model(&Log{}).
+		Select("created_at", "token_id", "token_name", "model_name", "use_time", "other").
+		Where("type = ? AND token_id IN ?", LogTypeConsume, tokenIDs).
+		Order(order).
+		Limit(limit).
+		Find(&logs).Error
+	return logs, err
+}
+
 func RecordLog(userId int, logType int, content *common.Message) {
 	if logType == LogTypeConsume && !common.LogConsumeEnabled {
 		return

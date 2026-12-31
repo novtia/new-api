@@ -21,6 +21,7 @@ import { EmailSettingsSection } from '../integrations/email-settings-section'
 import { GalleryDiscordSyncSection } from '../integrations/gallery-discord-sync-section'
 import { GalleryStorageSection } from '../integrations/gallery-storage-section'
 import { MonitoringSettingsSection } from '../integrations/monitoring-settings-section'
+import { NovelAIQueueSection } from '../integrations/novelai-queue-section'
 import { WorkerSettingsSection } from '../integrations/worker-settings-section'
 import { LogSettingsSection } from '../maintenance/log-settings-section'
 import { PerformanceSection } from '../maintenance/performance-section'
@@ -108,6 +109,11 @@ const OPERATIONS_SECTIONS = [
     id: 'gallery-discord-sync',
     titleKey: 'Gallery Discord Sync',
     build: () => <GalleryDiscordSyncSection />,
+  },
+  {
+    id: 'novelai-queue',
+    titleKey: 'NovelAI Queue',
+    build: () => <NovelAIQueueSection />,
   },
   {
     id: 'logs',

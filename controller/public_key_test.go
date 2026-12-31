@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -585,4 +586,72 @@ func TestGalleryDiscordAuthFlowAndIsolation(t *testing.T) {
 	assert.Equal(t, "https://cdn.discordapp.com/avatars/12345/a_bcdef123.png?size=64", DiscordAvatarURL("12345", "a_bcdef123"))
 	assert.Empty(t, DiscordAvatarURL("12345", "../../evil"))
 	assert.Empty(t, DiscordAvatarURL("not-digits", "abcd1234"))
+}
+
+func TestPublicKeyClaimWithSession(t *testing.T) {
+	setupPublicKeyTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.GalleryUser{}, &model.GallerySession{}))
+
+	naiPool := model.Token{
+		UserId:         1,
+		Key:            "naipoolclaim01",
+		KeyKind:        model.TokenKeyKindNovelAI,
+		KeyPrefix:      model.TokenKeyPrefixNovelAI,
+		Group:          "novelai",
+		Name:           "nai-pool",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		IsPublicPool:   true,
+		PublicPoolType: model.PublicPoolTypeNovelAI,
+		DailyCapImages: 25,
+		DailyCapCount:  60,
+	}
+	require.NoError(t, model.DB.Create(&naiPool).Error)
+
+	user, err := model.UpsertGalleryDiscordUser(model.DB, "1443179122162401299", "claim_user", "ClaimUser", "")
+	require.NoError(t, err)
+	rawToken, ok := randomHexToken(32)
+	require.True(t, ok)
+	_, err = model.CreateGallerySession(model.DB, user.Id, sha256Hex(rawToken), 3600)
+	require.NoError(t, err)
+
+	r := gin.New()
+	r.POST("/api/public_key/claim", middleware.SessionCookieOriginGuard(), GalleryUserAuth(), PublicKeyClaimWithSession)
+
+	// Unauthenticated claim fails closed with 401.
+	wUnauth := doRequest(r, http.MethodPost, "/api/public_key/claim", `{"pool_type":"novelai"}`, "198.51.100.20")
+	assert.Equal(t, http.StatusUnauthorized, wUnauth.Code)
+
+	// Authenticated claim issues a NovelAI key with zero USD fields.
+	req1 := httptest.NewRequest(http.MethodPost, "/api/public_key/claim", strings.NewReader(`{"pool_type":"novelai"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("CF-Connecting-IP", "198.51.100.20")
+	req1.AddCookie(&http.Cookie{Name: gallerySessionCookieName, Value: rawToken})
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, req1)
+	require.Equal(t, http.StatusOK, w1.Code)
+	assert.Contains(t, w1.Body.String(), `"existing":false`)
+	assert.Contains(t, w1.Body.String(), `"daily_cap_images":25`)
+	assert.NotContains(t, w1.Body.String(), "daily_cap_usd")
+
+	// Second call returns the existing key without creating a duplicate.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/public_key/claim", strings.NewReader(`{"pool_type":"novelai"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("CF-Connecting-IP", "198.51.100.20")
+	req2.AddCookie(&http.Cookie{Name: gallerySessionCookieName, Value: rawToken})
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	require.Equal(t, http.StatusOK, w2.Code)
+	assert.Contains(t, w2.Body.String(), `"existing":true`)
+
+	// Banned gallery user is rejected.
+	require.NoError(t, model.DB.Model(&model.GalleryUser{}).Where("id = ?", user.Id).Update("banned", true).Error)
+	req3 := httptest.NewRequest(http.MethodPost, "/api/public_key/claim", strings.NewReader(`{"pool_type":"novelai"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set("CF-Connecting-IP", "198.51.100.20")
+	req3.AddCookie(&http.Cookie{Name: gallerySessionCookieName, Value: rawToken})
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, req3)
+	assert.Equal(t, http.StatusUnauthorized, w3.Code)
 }

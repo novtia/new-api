@@ -261,6 +261,14 @@ export function SharedPoolSection() {
                   idle: formatNumber(summary.idle_keys, locale),
                   busy: formatNumber(summary.busy_keys, locale),
                 })}
+                {(summary.queued_count ?? 0) > 0 && (
+                  <>
+                    {' · '}
+                    {t('{{count}} queued', {
+                      count: formatNumber(summary.queued_count ?? 0, locale),
+                    })}
+                  </>
+                )}
               </div>
             </CardContent>
           </Card>

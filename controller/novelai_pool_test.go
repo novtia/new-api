@@ -45,6 +45,7 @@ func setupNovelAIPoolControllerTest(t *testing.T) (*model.GalleryUser, string, *
 		&model.GalleryUser{},
 		&model.GallerySession{},
 		&model.AuditLog{},
+		&model.Log{},
 	))
 	model.DB = db
 	model.LOG_DB = db
@@ -357,4 +358,100 @@ func TestNovelAIPoolContributionLifecycleAndGuards(t *testing.T) {
 	require.Equal(t, http.StatusOK, recOnly.Code)
 	assert.NotContains(t, recOnly.Body.String(), `"official_pool"`)
 	assert.Contains(t, recOnly.Body.String(), `"online_keys":1`)
+}
+
+func TestGetNovelAIPoolRecentCallsFiltersPrivateKeysAndSanitizesFields(t *testing.T) {
+	_, ownerCookie, _ := setupNovelAIPoolControllerTest(t)
+	r := gin.New()
+	r.GET("/api/novelai/pool/recent-calls", GalleryUserAuth(), GetNovelAIPoolRecentCalls)
+
+	// Unauthenticated request is rejected.
+	unauthRec := httptest.NewRecorder()
+	r.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/novelai/pool/recent-calls", nil))
+	require.Equal(t, http.StatusUnauthorized, unauthRec.Code)
+
+	parent := &model.Token{
+		UserId:         1,
+		Key:            "secret-parent-key",
+		KeyKind:        model.TokenKeyKindNovelAI,
+		Name:           "NovelAI",
+		Status:         common.TokenStatusEnabled,
+		IsPublicPool:   true,
+		PublicPoolType: model.PublicPoolTypeNovelAI,
+	}
+	require.NoError(t, model.DB.Create(parent).Error)
+
+	child := &model.Token{
+		UserId:         1,
+		Key:            "secret-child-key",
+		KeyKind:        model.TokenKeyKindNovelAI,
+		Name:           "公益-Noititia",
+		Status:         common.TokenStatusEnabled,
+		PoolParentId:   parent.Id,
+		PublicPoolType: model.PublicPoolTypeNovelAI,
+	}
+	require.NoError(t, model.DB.Create(child).Error)
+
+	adminPrivate := &model.Token{
+		UserId:  1,
+		Key:     "secret-admin-key",
+		KeyKind: model.TokenKeyKindNovelAI,
+		Name:    "管理员",
+		Status:  common.TokenStatusEnabled,
+	}
+	require.NoError(t, model.DB.Create(adminPrivate).Error)
+
+	require.NoError(t, model.DB.Create(&model.PublicKeyClaim{
+		DiscordId:   "d-1",
+		PoolType:    model.PublicPoolTypeNovelAI,
+		DiscordName: "Noititia",
+		TokenId:     child.Id,
+		PoolId:      parent.Id,
+	}).Error)
+
+	now := time.Now().Unix()
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId:    1,
+		Username:  "root",
+		CreatedAt: now - 10,
+		Type:      model.LogTypeConsume,
+		TokenId:   child.Id,
+		TokenName: "公益-Noititia",
+		ModelName: "nai-diffusion-5-full",
+		UseTime:   4,
+		Ip:        "198.51.100.1",
+		RequestId: "req-secret",
+		Other:     `{"image_count":2,"image_size":"832x1216","billing_source":"contributed_pool","admin_info":{"secret":"x"}}`,
+	}).Error)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId:    1,
+		Username:  "root",
+		CreatedAt: now - 5,
+		Type:      model.LogTypeConsume,
+		TokenId:   adminPrivate.Id,
+		TokenName: "管理员",
+		ModelName: "nai-diffusion-5-curated",
+		UseTime:   3,
+		Other:     `{"image_count":1,"image_size":"1024x1024","billing_source":"novelai_official"}`,
+	}).Error)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/novelai/pool/recent-calls", nil)
+	req.AddCookie(&http.Cookie{Name: gallerySessionCookieName, Value: ownerCookie})
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	body := rec.Body.String()
+	assert.Contains(t, body, `"user_name":"Noititia"`)
+	assert.Contains(t, body, `"model_name":"nai-diffusion-5-full"`)
+	assert.Contains(t, body, `"image_count":2`)
+	assert.Contains(t, body, `"image_size":"832x1216"`)
+	assert.Contains(t, body, `"billing_source":"contributed_pool"`)
+	assert.NotContains(t, body, "管理员")
+	assert.NotContains(t, body, "nai-diffusion-5-curated")
+	assert.NotContains(t, body, "198.51.100.1")
+	assert.NotContains(t, body, "req-secret")
+	assert.NotContains(t, body, "admin_info")
+	assert.NotContains(t, body, "secret-child-key")
+	assert.NotContains(t, body, `"root"`)
 }

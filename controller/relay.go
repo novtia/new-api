@@ -182,6 +182,27 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			return
 		}
+		if novelaipool.GetQueueConfig().ApplyToAllKeys {
+			officialChID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+			if officialChID > 0 {
+				acctKey := novelaipool.OfficialAccountKey(officialChID)
+				permit, qErr := novelaipool.AcquireWithQueue(c.Request.Context(), func() (*novelaipool.QueuePermit, bool) {
+					cfg := novelaipool.GetQueueConfig()
+					return novelaipool.TryAcquireAccountPermit(acctKey, cfg.ConcurrencyPerKey), true
+				})
+				if qErr != nil {
+					newAPIError = queueErrorToNewAPIError(c, qErr)
+					return
+				}
+				if permit != nil {
+					defer permit.Release()
+					if !permit.WaitTurn(c.Request.Context(), novelaipool.GetQueueConfig) {
+						newAPIError = types.NewErrorWithStatusCode(context.Canceled, types.ErrorCodeInvalidRequest, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+						return
+					}
+				}
+			}
+		}
 	} else {
 		if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 			return
@@ -379,14 +400,21 @@ func (s novelAIChannelContextSnapshot) restore(c *gin.Context) {
 	}
 }
 
-func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
-	storage, err := common.GetBodyStorage(c)
-	if err != nil {
-		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+func queueErrorToNewAPIError(c *gin.Context, err error) *types.NewAPIError {
+	if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
 	}
-	body, err := storage.Bytes()
+	c.Header("Retry-After", "5")
+	return types.NewErrorWithStatusCode(err, types.ErrorCodeGetChannelFailed, http.StatusTooManyRequests, types.ErrOptionWithSkipRetry())
+}
+
+func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	body, _, _, err := common.ReadNovelAIRequestJSON(c)
 	if err != nil {
-		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+		}
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	reqClass, err := novelaipool.ClassifyRequest(c.Request.URL.Path, body)
 	if err != nil {
@@ -420,6 +448,23 @@ func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *t
 				types.ErrOptionWithSkipRetry(),
 			)
 		}
+		officialChID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+		if officialChID > 0 {
+			acctKey := novelaipool.OfficialAccountKey(officialChID)
+			permit, qErr := novelaipool.AcquireWithQueue(origReq.Context(), func() (*novelaipool.QueuePermit, bool) {
+				cfg := novelaipool.GetQueueConfig()
+				return novelaipool.TryAcquireAccountPermit(acctKey, cfg.ConcurrencyPerKey), true
+			})
+			if qErr != nil {
+				return queueErrorToNewAPIError(c, qErr)
+			}
+			if permit != nil {
+				defer permit.Release()
+				if !permit.WaitTurn(origReq.Context(), novelaipool.GetQueueConfig) {
+					return queueErrorToNewAPIError(c, context.Canceled)
+				}
+			}
+		}
 		if bodyErr := rewindNovelAIRequestBody(c); bodyErr != nil {
 			return bodyErr
 		}
@@ -435,15 +480,42 @@ func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *t
 			if c.Writer.Written() {
 				return lastErr, attempted
 			}
-			lease := novelaipool.AcquireLease(c.Request.Context(), reqClass, exclude)
-			if lease == nil {
+			var lease *novelaipool.Lease
+			permit, qErr := novelaipool.AcquireWithQueue(origReq.Context(), func() (*novelaipool.QueuePermit, bool) {
+				candidate := novelaipool.AcquireLease(origReq.Context(), reqClass, exclude)
+				if candidate == nil {
+					if len(exclude) == 0 && novelaipool.HasEligibleCandidate(reqClass) {
+						return nil, true
+					}
+					return nil, false
+				}
+				// Contributed keys stay strictly 1-in-flight so before/after
+				// Anlas snapshot accounting never mixes concurrent requests.
+				p := novelaipool.TryAcquireAccountPermit(novelaipool.ContributedAccountKey(candidate.ID), 1)
+				if p == nil {
+					candidate.Release(novelaipool.ReleaseOutcome{})
+					return nil, true
+				}
+				lease = candidate
+				return p, true
+			})
+			if qErr != nil {
+				return queueErrorToNewAPIError(c, qErr), attempted
+			}
+			if permit == nil || lease == nil {
 				break
+			}
+			if !permit.WaitTurn(origReq.Context(), novelaipool.GetQueueConfig) {
+				lease.Release(novelaipool.ReleaseOutcome{})
+				permit.Release()
+				return queueErrorToNewAPIError(c, context.Canceled), attempted
 			}
 			attempted = true
 			exclude[lease.ID] = struct{}{}
 
 			if bodyErr := rewindNovelAIRequestBody(c); bodyErr != nil {
 				lease.Release(novelaipool.ReleaseOutcome{StatusCode: http.StatusBadRequest})
+				permit.Release()
 				return bodyErr, true
 			}
 
@@ -492,6 +564,7 @@ func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *t
 					}
 				}
 				lease.Release(outcome)
+				permit.Release()
 				return nil, true
 			}
 
@@ -500,6 +573,7 @@ func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *t
 				outcome.NetworkError = true
 			}
 			lease.Release(outcome)
+			permit.Release()
 			lastErr = attemptErr
 			logger.LogWarn(c, common.LogText("novelai shared pool attempt failed: contribution_id=%d status=%d", lease.ID, outcome.StatusCode))
 

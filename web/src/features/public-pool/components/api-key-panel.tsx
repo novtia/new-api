@@ -55,6 +55,8 @@ interface ApiKeyPanelProps {
   claimVisible: boolean
   claiming: boolean
   claimDisabled: boolean
+  claimButtonText?: string
+  claimingText?: string
   claimNotice: { kind: 'ok' | 'err'; text: string } | null
   claimResetSignal: number
   onWithLogsChange: (checked: boolean) => void
@@ -443,8 +445,9 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
               <DiscordIcon />
               <span>
                 {props.claiming
-                  ? t('Redirecting to Discord...')
-                  : t('Sign in with Discord & Claim')}
+                  ? (props.claimingText ?? t('Redirecting to Discord...'))
+                  : (props.claimButtonText ??
+                    t('Sign in with Discord & Claim'))}
               </span>
             </Button>
           </div>

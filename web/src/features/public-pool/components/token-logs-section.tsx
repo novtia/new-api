@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Progress } from '@/components/ui/progress'
 import {
@@ -33,6 +35,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 
+import { fetchNovelAIPoolRecentCalls } from '../contribution-api'
+import type { NovelAIPoolRecentCall } from '../contribution-types'
 import {
   aggregateLogsByModel,
   filterConsumeLogs,
@@ -46,6 +50,8 @@ import type { PublicPoolType, TokenLogItem } from '../types'
 interface TokenLogsSectionProps {
   poolType: PublicPoolType
   logs: TokenLogItem[]
+  hasPoolSession?: boolean
+  refreshKey?: number
 }
 
 interface ParsedNovelAILogMeta {
@@ -82,7 +88,35 @@ export function TokenLogsSection(props: TokenLogsSectionProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [tab, setTab] = useState<'model' | 'recent'>('model')
+  const [recentCalls, setRecentCalls] = useState<NovelAIPoolRecentCall[] | null>(
+    null
+  )
+  const [recentLoading, setRecentLoading] = useState(false)
+  const [recentError, setRecentError] = useState(false)
+  const [recentReloadNonce, setRecentReloadNonce] = useState(0)
   const isNovelAI = props.poolType === 'novelai'
+  const usePoolRecentCalls = isNovelAI && Boolean(props.hasPoolSession)
+
+  useEffect(() => {
+    if (!usePoolRecentCalls || tab !== 'recent') return
+    let cancelled = false
+    const loadRecentCalls = async () => {
+      setRecentLoading(true)
+      setRecentError(false)
+      try {
+        const items = await fetchNovelAIPoolRecentCalls()
+        if (!cancelled) setRecentCalls(items)
+      } catch {
+        if (!cancelled) setRecentError(true)
+      } finally {
+        if (!cancelled) setRecentLoading(false)
+      }
+    }
+    void loadRecentCalls()
+    return () => {
+      cancelled = true
+    }
+  }, [usePoolRecentCalls, tab, props.refreshKey, recentReloadNonce])
 
   const consumeLogs = useMemo(
     () => filterConsumeLogs(props.logs),
@@ -168,6 +202,111 @@ export function TokenLogsSection(props: TokenLogsSectionProps) {
   }, [consumeLogs, isNovelAI, locale, t])
 
   const oldestSec = props.logs.at(-1)?.created_at ?? 0
+
+  let novelAIRecentContent = (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>{t('Time')}</TableHead>
+          {usePoolRecentCalls && <TableHead>{t('User')}</TableHead>}
+          <TableHead>{t('Model')}</TableHead>
+          <TableHead>{t('Size')}</TableHead>
+          <TableHead className='text-right'>{t('Images')}</TableHead>
+          <TableHead className='text-right'>{t('Latency')}</TableHead>
+          <TableHead className='text-right'>{t('Source')}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {usePoolRecentCalls
+          ? (recentCalls ?? []).map((item) => {
+              const isContributed = item.billing_source === 'contributed_pool'
+              return (
+                <TableRow key={item.id}>
+                  <TableCell className='text-muted-foreground font-mono text-xs whitespace-nowrap'>
+                    {formatPoolDateTime(item.created_at)}
+                  </TableCell>
+                  <TableCell className='text-xs font-medium whitespace-nowrap'>
+                    {item.user_name || '—'}
+                  </TableCell>
+                  <TableCell className='font-mono text-xs whitespace-nowrap'>
+                    {item.model_name || '—'}
+                  </TableCell>
+                  <TableCell className='font-mono text-xs whitespace-nowrap'>
+                    {item.image_size || '—'}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {t('{{count}} img', {
+                      count: formatPoolCount(item.image_count, locale),
+                    })}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {`${item.use_time ?? 0} s`}
+                  </TableCell>
+                  <TableCell className='text-right'>
+                    <StatusBadge
+                      label={isContributed ? t('Shared pool') : t('Official')}
+                      variant={isContributed ? 'info' : 'neutral'}
+                      copyable={false}
+                    />
+                  </TableCell>
+                </TableRow>
+              )
+            })
+          : consumeLogs.slice(0, 50).map((item, idx) => {
+              const meta = parseNovelAILogMeta(item)
+              const isContributed = meta.billingSource === 'contributed_pool'
+              return (
+                <TableRow key={item.id ?? `${item.created_at}-${idx}`}>
+                  <TableCell className='text-muted-foreground font-mono text-xs whitespace-nowrap'>
+                    {formatPoolDateTime(item.created_at)}
+                  </TableCell>
+                  <TableCell className='font-mono text-xs whitespace-nowrap'>
+                    {item.model_name || '—'}
+                  </TableCell>
+                  <TableCell className='font-mono text-xs whitespace-nowrap'>
+                    {meta.imageSize}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {t('{{count}} img', {
+                      count: formatPoolCount(meta.imageCount, locale),
+                    })}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {`${item.use_time ?? 0} s`}
+                  </TableCell>
+                  <TableCell className='text-right'>
+                    <StatusBadge
+                      label={isContributed ? t('Shared pool') : t('Official')}
+                      variant={isContributed ? 'info' : 'neutral'}
+                      copyable={false}
+                    />
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+      </TableBody>
+    </Table>
+  )
+  if (usePoolRecentCalls && recentLoading && recentCalls === null) {
+    novelAIRecentContent = (
+      <LoadingState inline size='sm' message={t('Loading...')} />
+    )
+  } else if (usePoolRecentCalls && recentError && recentCalls === null) {
+    novelAIRecentContent = (
+      <ErrorState
+        title={t('Failed to load recent calls.')}
+        onRetry={() => setRecentReloadNonce((n) => n + 1)}
+      />
+    )
+  } else if (usePoolRecentCalls && recentCalls && recentCalls.length === 0) {
+    novelAIRecentContent = (
+      <EmptyState
+        bordered
+        className='min-h-[180px]'
+        title={t('No call logs yet')}
+      />
+    )
+  }
 
   return (
     <section className='space-y-4'>
@@ -295,57 +434,7 @@ export function TokenLogsSection(props: TokenLogsSectionProps) {
             <TabsContent value='recent' className='space-y-2'>
               <div className='overflow-x-auto'>
                 {isNovelAI ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t('Time')}</TableHead>
-                        <TableHead>{t('Model')}</TableHead>
-                        <TableHead>{t('Size')}</TableHead>
-                        <TableHead className='text-right'>{t('Images')}</TableHead>
-                        <TableHead className='text-right'>
-                          {t('Latency')}
-                        </TableHead>
-                        <TableHead className='text-right'>{t('Source')}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {consumeLogs.slice(0, 50).map((item, idx) => {
-                        const meta = parseNovelAILogMeta(item)
-                        const isContributed =
-                          meta.billingSource === 'contributed_pool'
-                        return (
-                          <TableRow key={item.id ?? `${item.created_at}-${idx}`}>
-                            <TableCell className='text-muted-foreground font-mono text-xs whitespace-nowrap'>
-                              {formatPoolDateTime(item.created_at)}
-                            </TableCell>
-                            <TableCell className='font-mono text-xs whitespace-nowrap'>
-                              {item.model_name || '—'}
-                            </TableCell>
-                            <TableCell className='font-mono text-xs whitespace-nowrap'>
-                              {meta.imageSize}
-                            </TableCell>
-                            <TableCell className='text-right tabular-nums'>
-                              {t('{{count}} img', {
-                                count: formatPoolCount(meta.imageCount, locale),
-                              })}
-                            </TableCell>
-                            <TableCell className='text-right tabular-nums'>
-                              {`${item.use_time ?? 0} s`}
-                            </TableCell>
-                            <TableCell className='text-right'>
-                              <StatusBadge
-                                label={
-                                  isContributed ? t('Shared pool') : t('Official')
-                                }
-                                variant={isContributed ? 'info' : 'neutral'}
-                                copyable={false}
-                              />
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
+                  novelAIRecentContent
                 ) : (
                   <Table>
                     <TableHeader>
@@ -390,7 +479,9 @@ export function TokenLogsSection(props: TokenLogsSectionProps) {
                 )}
               </div>
               <p className='text-muted-foreground text-xs'>
-                {t('Showing the latest 50 consumption records.')}
+                {usePoolRecentCalls
+                  ? t('Showing the latest 50 calls across the public pool.')
+                  : t('Showing the latest 50 consumption records.')}
               </p>
             </TabsContent>
           </>

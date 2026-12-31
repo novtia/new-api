@@ -38,6 +38,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/public_key/discord/callback",
 	"POST /api/public_key/unlock",
 	"POST /api/public_key/redeem",
+	"POST /api/public_key/claim",
 	"GET /api/novelai/pool/summary",
 	"GET /api/novelai/pool/mine",
 	"POST /api/novelai/pool/contributions",

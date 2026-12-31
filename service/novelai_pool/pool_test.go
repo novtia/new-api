@@ -165,6 +165,41 @@ func TestClassifyRequestAndPolicySafety(t *testing.T) {
 			wantAnlas:   true,
 			wantSamples: 1,
 		},
+		{
+			name:        "cached img2img key requires Anlas",
+			path:        "/ai/generate-image-stream",
+			body:        `{"model":"nai-diffusion-4-5-full","parameters":{"width":832,"height":1216,"steps":28,"image_cache_secret_key":"k1"}}`,
+			wantAnlas:   true,
+			wantSamples: 1,
+		},
+		{
+			name:        "cached mask key requires Anlas",
+			path:        "/ai/generate-image-stream",
+			body:        `{"model":"nai-diffusion-4-5-full","parameters":{"width":832,"height":1216,"steps":28,"mask_cache_secret_key":"m1"}}`,
+			wantAnlas:   true,
+			wantSamples: 1,
+		},
+		{
+			name:        "cached reference list requires Anlas",
+			path:        "/ai/generate-image-stream",
+			body:        `{"model":"nai-diffusion-4-5-full","parameters":{"width":832,"height":1216,"steps":28,"reference_image_multiple_cached":[{"cache_secret_key":"r1"}]}}`,
+			wantAnlas:   true,
+			wantSamples: 1,
+		},
+		{
+			name:        "cached director reference list requires Anlas",
+			path:        "/ai/generate-image-stream",
+			body:        `{"model":"nai-diffusion-4-5-full","parameters":{"width":832,"height":1216,"steps":28,"director_reference_images_cached":[{"cache_secret_key":"d1"},{"cache_secret_key":"d2"}]}}`,
+			wantAnlas:   true,
+			wantSamples: 1,
+		},
+		{
+			name:        "cached single reference key requires Anlas",
+			path:        "/ai/generate-image-stream",
+			body:        `{"model":"nai-diffusion-4-5-full","parameters":{"width":832,"height":1216,"steps":28,"reference_image_cache_secret_key":"ref1"}}`,
+			wantAnlas:   true,
+			wantSamples: 1,
+		},
 	}
 
 	for _, tc := range cases {

@@ -69,6 +69,7 @@ func SetApiRouter(router *gin.Engine) {
 			publicKeyRoute.GET("/discord/callback", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.PublicKeyDiscordCallback)
 			publicKeyRoute.POST("/unlock", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TurnstileCheck(), controller.BalanceUnlock)
 			publicKeyRoute.POST("/redeem", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.PublicKeyRedeem)
+			publicKeyRoute.POST("/claim", middleware.SessionCookieOriginGuard(), controller.GalleryUserAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TurnstileCheck(), anonymousRequestBodyLimit, controller.PublicKeyClaimWithSession)
 			publicKeyRoute.GET("/claims", middleware.AdminAuth(), middleware.DisableCache(), controller.ListPublicKeyClaims)
 			publicKeyRoute.POST("/claims/:id/ban", middleware.AdminAuth(), middleware.DisableCache(), controller.BanPublicKeyClaim)
 		}
@@ -78,6 +79,7 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			novelaiPoolRoute.GET("/summary", controller.GalleryUserAuth(), middleware.DisableCache(), controller.GetNovelAIPoolSummary)
 			novelaiPoolRoute.GET("/mine", controller.GalleryUserAuth(), middleware.DisableCache(), controller.ListMyNovelAIContributions)
+			novelaiPoolRoute.GET("/recent-calls", controller.GalleryUserAuth(), middleware.DisableCache(), controller.GetNovelAIPoolRecentCalls)
 			novelaiPoolAuthed := novelaiPoolRoute.Group("")
 			novelaiPoolAuthed.Use(middleware.SessionCookieOriginGuard(), controller.GalleryUserAuth(), middleware.CriticalRateLimit(), middleware.DisableCache())
 			{

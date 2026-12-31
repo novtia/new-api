@@ -472,6 +472,8 @@ type PoolSummary struct {
 	TotalAvailableAnlas  int                     `json:"total_available_anlas"`
 	TotalServedRequests  int64                   `json:"total_served_requests"`
 	TotalServedImages    int64                   `json:"total_served_images"`
+	QueuedCount          int                     `json:"queued_count"`
+	ActiveSlots          int                     `json:"active_slots"`
 	OfficialPool         *OfficialPoolSummary    `json:"official_pool,omitempty"`
 	Contributors         []PublicContributorItem `json:"contributors"`
 	AnonymousBucket      *AnonymousBucketSummary `json:"anonymous_bucket,omitempty"`
@@ -516,12 +518,15 @@ func capabilitiesOf(k *model.NovelAIContributedKey) []string {
 
 func BuildSummary(viewerDiscordID string) (PoolSummary, error) {
 	now := time.Now()
+	qSnap := QueueSnapshot()
 	summary := PoolSummary{
 		MasterKeyConfigured: IsMasterKeyConfigured(),
 		RoutingMode:         RoutingMode(),
 		TurnstileEnabled:    common.TurnstileCheckEnabled,
 		TurnstileSiteKey:    common.TurnstileSiteKey,
 		MaxPerUser:          MaxPerUser(),
+		QueuedCount:         qSnap.QueuedCount,
+		ActiveSlots:         qSnap.ActiveSlots,
 		Contributors:        make([]PublicContributorItem, 0),
 	}
 	rows, err := model.ListNovelAIContributedKeysForRoster()

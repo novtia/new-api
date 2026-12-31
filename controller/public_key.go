@@ -640,6 +640,70 @@ func ticketForExistingClaim(existing *model.PublicKeyClaim, user discordIdentity
 	return publicKeyTicket{key: token.FormatDisplayKey(), poolType: model.NormalizePublicPoolType(existing.PoolType), discordName: existing.DiscordName, existing: true, dailyCap: token.DailyCapQuota, dailyCount: token.DailyCapCount, dailyImages: token.DailyCapImages}, ""
 }
 
+// PublicKeyClaimWithSession claims or retrieves the caller's public pool key
+// using the already-verified Discord community session cookie (gallery_session),
+// eliminating a second Discord OAuth round trip.
+func PublicKeyClaimWithSession(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	ip := publicKeyClientIP(c)
+	if !publicKeyLimiter.Request("pk-claim:"+ip, 20, 600) {
+		publicKeyFail(c, pkErrRateLimited)
+		return
+	}
+	var req struct {
+		PoolType string `json:"pool_type"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		publicKeyFail(c, pkErrInvalidType)
+		return
+	}
+	poolType, ok := model.ParsePublicPoolType(req.PoolType)
+	if !ok {
+		publicKeyFail(c, pkErrInvalidType)
+		return
+	}
+	if _, errCode := publicKeyAvailable(poolType); errCode != "" {
+		publicKeyFail(c, errCode)
+		return
+	}
+	rawUser, exists := c.Get(galleryUserContextKey)
+	user, ok := rawUser.(*model.GalleryUser)
+	if !exists || user == nil || !ok {
+		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Please sign in with Discord first."))
+		return
+	}
+	if user.Banned {
+		publicKeyFail(c, pkErrBanned)
+		return
+	}
+	identity := discordIdentity{
+		ID:       user.DiscordId,
+		Username: user.Username,
+		Global:   user.DisplayName,
+		Avatar:   user.AvatarHash,
+	}
+	ticket, errCode := claimPublicKey(identity, ip, poolType)
+	if errCode != "" {
+		publicKeyFail(c, errCode)
+		return
+	}
+	data := gin.H{
+		"key":              ticket.key,
+		"pool_type":        poolType,
+		"discord_name":     ticket.discordName,
+		"existing":         ticket.existing,
+		"daily_cap_count":  ticket.dailyCount,
+		"daily_cap_images": ticket.dailyImages,
+	}
+	if poolType != model.PublicPoolTypeNovelAI {
+		data["daily_cap_usd"] = quotaToUSD(ticket.dailyCap)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    data,
+	})
+}
+
 // PublicKeyRedeem 用一次性票据换取 Key。
 func PublicKeyRedeem(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")

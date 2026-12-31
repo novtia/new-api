@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/gallery"
+	novelaipool "github.com/QuantumNous/new-api/service/novelai_pool"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -410,6 +411,13 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case novelaipool.OptionQueueConfig:
+		normalized, normErr := novelaipool.ValidateAndMarshalQueueConfig(option.Value.(string))
+		if normErr != nil {
+			common.ApiError(c, normErr)
+			return
+		}
+		option.Value = normalized
 	case gallery.OptionStorageMounts:
 		common.ApiErrorT(c, "Gallery storage mounts must be updated through the storage mount API")
 		return

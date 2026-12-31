@@ -395,6 +395,17 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	assert.Equal(t, "message_start", responses[0].Type)
 }
 
+func TestGenRelayInfoPreservesNovelAIRelayFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/ai/generate-image-stream", nil)
+
+	info, err := GenRelayInfo(ctx, types.RelayFormatNovelAI, &dto.ImageRequest{Model: "nai-diffusion-5-full", N: ptr(uint(2)), Size: "832x1216"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, types.RelayFormat(types.RelayFormatNovelAI), info.RelayFormat)
+	assert.Equal(t, []types.RelayFormat{types.RelayFormatNovelAI}, info.RequestConversionChain)
+}
+
 func ptr[T any](value T) *T {
 	return &value
 }

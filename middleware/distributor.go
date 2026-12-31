@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -495,6 +496,12 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = modelName
 		}
 		c.Set("relay_mode", relayMode)
+	} else if strings.HasPrefix(c.Request.URL.Path, "/ai/") {
+		req, err := getModelFromNovelAIRequest(c)
+		if err != nil {
+			return nil, false, err
+		}
+		modelRequest.Model = req.Model
 	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
 		req, err := getModelFromRequest(c)
 		if err != nil {
@@ -733,12 +740,40 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 // extractModelNameFromGeminiPath 从 Gemini API URL 路径中提取模型名
 // 输入格式: /v1beta/models/gemini-2.0-flash:generateContent
 // 输出: gemini-2.0-flash
-func classifyNovelAIPoolRequest(c *gin.Context) (novelaipool.RequestClass, bool) {
+func getModelFromNovelAIRequest(c *gin.Context) (*ModelRequest, error) {
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
-		return novelaipool.RequestClass{}, false
+		return nil, err
 	}
-	body, err := storage.Bytes()
+	requestBody, _, isMultipart, err := common.ReadNovelAIRequestJSON(c)
+	if err != nil {
+		return nil, err
+	}
+	if !isMultipart {
+		mediaType, _, _ := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
+		if mediaType != "" && !strings.EqualFold(mediaType, "application/json") {
+			return getModelFromRequest(c)
+		}
+	}
+	if !gjson.ValidBytes(requestBody) {
+		return nil, errors.New("invalid JSON request body")
+	}
+	if countTopLevelJSONKey(requestBody, "model") > 1 {
+		return nil, errors.New("model must be provided once")
+	}
+	modelName, err := getJSONStringValue(gjson.GetBytes(requestBody, "model"), "model")
+	if err != nil {
+		return nil, err
+	}
+	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, seekErr
+	}
+	c.Request.Body = io.NopCloser(storage)
+	return &ModelRequest{Model: modelName}, nil
+}
+
+func classifyNovelAIPoolRequest(c *gin.Context) (novelaipool.RequestClass, bool) {
+	body, _, _, err := common.ReadNovelAIRequestJSON(c)
 	if err != nil {
 		return novelaipool.RequestClass{}, false
 	}

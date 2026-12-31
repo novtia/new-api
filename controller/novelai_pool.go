@@ -667,3 +667,96 @@ func AdminDisableNovelAIContribution(c *gin.Context) {
 	}, true, true)
 	common.ApiSuccess(c, toMyContributionDTO(updated, time.Now()))
 }
+
+const novelAIPoolRecentCallsLimit = 50
+
+type novelAIPoolRecentCallDTO struct {
+	ID            int    `json:"id"`
+	CreatedAt     int64  `json:"created_at"`
+	UserName      string `json:"user_name"`
+	ModelName     string `json:"model_name"`
+	ImageSize     string `json:"image_size"`
+	ImageCount    int    `json:"image_count"`
+	UseTime       int    `json:"use_time"`
+	BillingSource string `json:"billing_source"`
+}
+
+func GetNovelAIPoolRecentCalls(c *gin.Context) {
+	var poolTokens []model.Token
+	if err := model.DB.Select("id", "name").
+		Where("key_kind = ? AND (is_public_pool = ? OR pool_parent_id > 0)", model.TokenKeyKindNovelAI, true).
+		Find(&poolTokens).Error; err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load recent calls."))
+		return
+	}
+	if len(poolTokens) == 0 {
+		common.ApiSuccess(c, gin.H{"items": []novelAIPoolRecentCallDTO{}})
+		return
+	}
+
+	tokenIDs := make([]int, 0, len(poolTokens))
+	userNames := make(map[int]string, len(poolTokens))
+	for _, tok := range poolTokens {
+		tokenIDs = append(tokenIDs, tok.Id)
+		label := strings.TrimSpace(tok.Name)
+		label, _ = strings.CutPrefix(label, "公益-")
+		label = strings.TrimSpace(label)
+		if label == "" {
+			label = "Guest"
+		}
+		userNames[tok.Id] = label
+	}
+
+	var claims []model.PublicKeyClaim
+	if err := model.DB.Select("token_id", "discord_name").
+		Where("token_id IN ?", tokenIDs).
+		Find(&claims).Error; err == nil {
+		for _, claim := range claims {
+			if name := strings.TrimSpace(claim.DiscordName); name != "" {
+				userNames[claim.TokenId] = name
+			}
+		}
+	}
+
+	logs, err := model.GetPublicPoolConsumeLogs(tokenIDs, novelAIPoolRecentCallsLimit)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load recent calls."))
+		return
+	}
+
+	items := make([]novelAIPoolRecentCallDTO, 0, len(logs))
+	for i, row := range logs {
+		var meta struct {
+			ImageCount    int    `json:"image_count"`
+			ImageSize     string `json:"image_size"`
+			BillingSource string `json:"billing_source"`
+		}
+		if row.Other != "" {
+			_ = common.UnmarshalJsonStr(row.Other, &meta)
+		}
+		billingSource := "novelai_official"
+		if meta.BillingSource == "contributed_pool" {
+			billingSource = "contributed_pool"
+		}
+		userName := userNames[row.TokenId]
+		if userName == "" {
+			label := strings.TrimSpace(row.TokenName)
+			label, _ = strings.CutPrefix(label, "公益-")
+			userName = strings.TrimSpace(label)
+		}
+		if userName == "" {
+			userName = "Guest"
+		}
+		items = append(items, novelAIPoolRecentCallDTO{
+			ID:            i + 1,
+			CreatedAt:     row.CreatedAt,
+			UserName:      userName,
+			ModelName:     row.ModelName,
+			ImageSize:     meta.ImageSize,
+			ImageCount:    max(meta.ImageCount, 0),
+			UseTime:       max(row.UseTime, 0),
+			BillingSource: billingSource,
+		})
+	}
+	common.ApiSuccess(c, gin.H{"items": items})
+}

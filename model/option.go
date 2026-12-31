@@ -100,6 +100,7 @@ func InitOptionMap() {
 	common.OptionMap["GalleryS3AccessKeyId"] = ""
 	common.OptionMap["GalleryS3SecretKey"] = ""
 	common.OptionMap["GalleryMaxTotalBytes"] = "0"
+	common.OptionMap["NovelAIQueueConfig"] = `{"concurrency_per_key":1,"delay_min_sec":8,"delay_max_sec":30,"max_queue_size":32,"max_queue_wait_sec":90,"apply_to_all_keys":false}`
 	common.OptionMap["PayAddress"] = ""
 	common.OptionMap["CustomCallbackAddress"] = ""
 	common.OptionMap["EpayId"] = ""

@@ -16,21 +16,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { LogOut } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MoyanPublicLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { PageTransition } from '@/components/page-transition'
+import { Turnstile } from '@/components/turnstile'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { useTheme } from '@/context/theme-provider'
+import {
+  fetchGalleryAuthMe,
+  logoutGallery,
+  startGalleryDiscordLogin,
+} from '@/features/gallery/api'
+import type { GalleryAuthUser } from '@/features/gallery/types'
 import { useStatus } from '@/hooks/use-status'
 
 import {
+  claimPublicKeyWithSession,
   fetchPublicKeyConfig,
   fetchTokenLogs,
   fetchTokenUsage,
   PublicPoolApiError,
   redeemPublicKeyTicket,
-  startDiscordPublicKeyClaim,
   unlockBalanceQueries,
 } from './api'
 import { ApiKeyPanel } from './components/api-key-panel'
@@ -90,6 +103,12 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
     return () => setDefaultThemeOverride(null)
   }, [poolType, setDefaultThemeOverride])
   const [config, setConfig] = useState<PublicKeyConfig | null>(null)
+  const [authLoaded, setAuthLoaded] = useState(false)
+  const [authUser, setAuthUser] = useState<GalleryAuthUser | null>(null)
+  const [signingIn, setSigningIn] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const [loginToken, setLoginToken] = useState('')
+  const [loginResetSignal, setLoginResetSignal] = useState(0)
   const [savedKey, setSavedKey] = useState<SavedKeyRecord | null>(null)
   const [manualLookup, setManualLookup] = useState(false)
   const [withLogs, setWithLogs] = useState(true)
@@ -211,6 +230,10 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
     let cancelled = false
 
     setConfig(null)
+    setAuthLoaded(false)
+    setAuthUser(null)
+    setSigningIn(false)
+    setLoginToken('')
     setSavedKey(null)
     setManualLookup(false)
     setQueryError('')
@@ -229,13 +252,15 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
     const { ticket, error } = pendingFragmentRef.current
 
     const bootstrap = async () => {
-      const loadedConfig = await fetchPublicKeyConfig(
-        poolType,
-        controller.signal
-      ).catch(() => null)
+      const [loadedConfig, authRes] = await Promise.all([
+        fetchPublicKeyConfig(poolType, controller.signal).catch(() => null),
+        fetchGalleryAuthMe().catch(() => null),
+      ])
       if (cancelled) return
       configRef.current = loadedConfig
       setConfig(loadedConfig)
+      setAuthUser(authRes?.user ?? null)
+      setAuthLoaded(true)
 
       const existingSaved = !ticket && !error ? loadSavedPoolKey(poolType) : null
       if (existingSaved) {
@@ -351,7 +376,60 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
     }
   }
 
+  const returnToPath = poolType === 'novelai' ? '/novelai' : '/balance/llm'
+
+  const handleDiscordLogin = async () => {
+    if (config?.turnstile_enabled && !loginToken) {
+      setClaimNotice({
+        kind: 'err',
+        text: t('Please complete the verification above first.'),
+      })
+      return
+    }
+    setSigningIn(true)
+    setClaimNotice(null)
+    try {
+      const url = await startGalleryDiscordLogin(
+        config?.turnstile_enabled ? loginToken : undefined,
+        returnToPath
+      )
+      window.location.href = url
+    } catch {
+      setClaimNotice({
+        kind: 'err',
+        text: t('Failed to start Discord login'),
+      })
+      setLoginToken('')
+      setLoginResetSignal((prev) => prev + 1)
+      setSigningIn(false)
+    }
+  }
+
+  const handleSignOut = async () => {
+    setSigningOut(true)
+    try {
+      await logoutGallery()
+    } catch {
+      // Clear local session state even if network call fails.
+    } finally {
+      clearSavedPoolKey(poolType)
+      setAuthUser(null)
+      setSavedKey(null)
+      setUsage(null)
+      setLogs(null)
+      setManualLookup(false)
+      setQueryError('')
+      setClaimNotice(null)
+      setClaimVisible(Boolean(config?.available))
+      setSigningOut(false)
+    }
+  }
+
   const handleStartClaim = async () => {
+    if (!authUser) {
+      await handleDiscordLogin()
+      return
+    }
     if (config?.turnstile_enabled && !claimToken) {
       setClaimNotice({
         kind: 'err',
@@ -362,20 +440,43 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
     setClaiming(true)
     setClaimNotice(null)
     try {
-      const url = await startDiscordPublicKeyClaim(
+      const redeemed = await claimPublicKeyWithSession(
         poolType,
         config?.turnstile_enabled ? claimToken : undefined
       )
-      window.location.href = url
-      return
+      const record: SavedKeyRecord = {
+        key: redeemed.key,
+        name: redeemed.discord_name || authUser.display_name || '',
+        capUsd: poolType === 'llm' ? (redeemed.daily_cap_usd ?? 0) : undefined,
+        capImages: redeemed.daily_cap_images || 0,
+        capCount: redeemed.daily_cap_count || 0,
+        existing: redeemed.existing,
+        fromSaved: false,
+        persisted: false,
+      }
+      setSavedKey(record)
+      setManualLookup(false)
+      setClaimVisible(false)
+      setClaimNotice(null)
+      setClaimToken('')
+      void runQuery(record.key, true, false)
     } catch (error) {
-      const code =
-        error instanceof PublicPoolApiError && error.code
-          ? error.code
-          : 'internal'
-      setClaimNotice({ kind: 'err', text: resolveClaimErrorText(code) })
+      if (error instanceof PublicPoolApiError && error.status === 401) {
+        setAuthUser(null)
+        setClaimNotice({
+          kind: 'err',
+          text: t('Please sign in with Discord first.'),
+        })
+      } else {
+        const code =
+          error instanceof PublicPoolApiError && error.code
+            ? error.code
+            : 'internal'
+        setClaimNotice({ kind: 'err', text: resolveClaimErrorText(code) })
+      }
       setClaimToken('')
       setClaimResetSignal((prev) => prev + 1)
+    } finally {
       setClaiming(false)
     }
   }
@@ -389,83 +490,200 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
     }
   }, [poolType])
 
+  const showLoginGate = authLoaded && !authUser && !savedKey && !usage
+
+  let mainContent = (
+    <>
+      {authUser && (
+        <div className='border-border flex flex-wrap items-center justify-between gap-3 border-b pb-4'>
+          <div className='flex min-w-0 items-center gap-2.5 text-sm'>
+            <Avatar className='size-7'>
+              {authUser.avatar_url && (
+                <AvatarImage
+                  src={authUser.avatar_url}
+                  alt={authUser.display_name}
+                />
+              )}
+              <AvatarFallback>
+                {authUser.display_name.slice(0, 2).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+            <span className='truncate font-medium'>
+              {authUser.display_name}
+            </span>
+          </div>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={signingOut}
+            onClick={() => {
+              void handleSignOut()
+            }}
+          >
+            <LogOut className='size-3.5' aria-hidden='true' />
+            {t('Sign out')}
+          </Button>
+        </div>
+      )}
+
+      <div className='grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.95fr)] lg:gap-12'>
+        <div className='min-w-0 space-y-8'>
+          <PoolHeader poolType={poolType} config={config} />
+          <ApiKeyPanel
+            poolType={poolType}
+            config={config}
+            savedKey={savedKey}
+            manualLookup={manualLookup}
+            withLogs={withLogs}
+            querying={querying}
+            queryError={queryError}
+            needVerify={needVerify}
+            verifyResetSignal={verifyResetSignal}
+            claimVisible={claimVisible}
+            claiming={claiming}
+            claimDisabled={claimDisabled}
+            claimButtonText={authUser ? t('Claim my key') : undefined}
+            claimingText={authUser ? t('Loading...') : undefined}
+            claimNotice={claimNotice}
+            claimResetSignal={claimResetSignal}
+            onWithLogsChange={setWithLogs}
+            onToggleManualLookup={(manual) => {
+              setManualLookup(manual)
+              setQueryError('')
+            }}
+            onToggleRemember={handleToggleRemember}
+            onForgetSaved={handleForgetSaved}
+            onRefreshSaved={() => {
+              if (savedKey) void runQuery(savedKey.key, withLogs, false)
+            }}
+            onQueryManual={(key) => {
+              void runQuery(key, withLogs, true)
+            }}
+            onVerifyUnlock={(token) => {
+              void handleVerifyUnlock(token)
+            }}
+            onVerifyError={() =>
+              setQueryError(
+                t(
+                  'Failed to load human verification widget. Check your network and refresh.'
+                )
+              )
+            }
+            onClaimToken={setClaimToken}
+            onClaimTurnstileError={() => {
+              setClaimToken('')
+              setClaimNotice({
+                kind: 'err',
+                text: t(
+                  'Failed to load human verification widget. Check your network and refresh.'
+                ),
+              })
+            }}
+            onStartClaim={() => {
+              void handleStartClaim()
+            }}
+          />
+        </div>
+
+        <div className='min-w-0'>
+          <EndpointGuideRail poolType={poolType} />
+        </div>
+      </div>
+
+      {usage && (
+        <div className='space-y-8'>
+          <UsageReportSection
+            poolType={poolType}
+            usage={usage}
+            queriedAtSec={queriedAtSec}
+          />
+          {logs && (
+            <TokenLogsSection
+              poolType={poolType}
+              logs={logs}
+              hasPoolSession={Boolean(authUser)}
+              refreshKey={queriedAtSec}
+            />
+          )}
+        </div>
+      )}
+
+      {poolType === 'novelai' && authUser && <SharedPoolSection />}
+    </>
+  )
+  if (!authLoaded) {
+    mainContent = <LoadingState inline size='sm' message={t('Loading...')} />
+  } else if (showLoginGate) {
+    mainContent = (
+      <div className='mx-auto max-w-2xl space-y-8'>
+        <PoolHeader poolType={poolType} config={config} />
+        <Card data-card-hover='false'>
+          <CardContent className='space-y-5 pt-6 pb-6 text-center'>
+            <div className='space-y-1.5'>
+              <h2 className='text-base font-semibold'>
+                {t('Please sign in with Discord first.')}
+              </h2>
+              <p className='text-muted-foreground text-xs leading-relaxed sm:text-sm'>
+                {t(
+                  'Community Gallery uses your odysseia Discord account, separate from New API accounts.'
+                )}
+              </p>
+            </div>
+
+            {config?.turnstile_enabled && (
+              <div className='flex justify-center'>
+                <Turnstile
+                  siteKey={config.turnstile_site_key}
+                  onVerify={setLoginToken}
+                  onExpire={() => setLoginToken('')}
+                  onError={() => {
+                    setLoginToken('')
+                    setClaimNotice({
+                      kind: 'err',
+                      text: t(
+                        'Failed to load human verification widget. Check your network and refresh.'
+                      ),
+                    })
+                  }}
+                  resetSignal={loginResetSignal}
+                />
+              </div>
+            )}
+
+            <div className='flex justify-center'>
+              <Button
+                type='button'
+                className='bg-[#4e5be6] text-white hover:bg-[#404cd4]'
+                disabled={signingIn}
+                onClick={() => {
+                  void handleDiscordLogin()
+                }}
+              >
+                {signingIn
+                  ? t('Redirecting to Discord...')
+                  : t('Sign in with Discord')}
+              </Button>
+            </div>
+
+            {claimNotice && (
+              <Alert
+                variant={claimNotice.kind === 'err' ? 'destructive' : 'default'}
+                className='text-left'
+              >
+                <AlertDescription>{claimNotice.text}</AlertDescription>
+              </Alert>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   return (
     <MoyanPublicLayout>
       <PageTransition className='mx-auto w-full max-w-[1200px] space-y-12 px-4 pt-20 pb-12 sm:px-6 lg:px-8'>
-        <div className='grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.95fr)] lg:gap-12'>
-          <div className='min-w-0 space-y-8'>
-            <PoolHeader poolType={poolType} config={config} />
-            <ApiKeyPanel
-              poolType={poolType}
-              config={config}
-              savedKey={savedKey}
-              manualLookup={manualLookup}
-              withLogs={withLogs}
-              querying={querying}
-              queryError={queryError}
-              needVerify={needVerify}
-              verifyResetSignal={verifyResetSignal}
-              claimVisible={claimVisible}
-              claiming={claiming}
-              claimDisabled={claimDisabled}
-              claimNotice={claimNotice}
-              claimResetSignal={claimResetSignal}
-              onWithLogsChange={setWithLogs}
-              onToggleManualLookup={(manual) => {
-                setManualLookup(manual)
-                setQueryError('')
-              }}
-              onToggleRemember={handleToggleRemember}
-              onForgetSaved={handleForgetSaved}
-              onRefreshSaved={() => {
-                if (savedKey) void runQuery(savedKey.key, withLogs, false)
-              }}
-              onQueryManual={(key) => {
-                void runQuery(key, withLogs, true)
-              }}
-              onVerifyUnlock={(token) => {
-                void handleVerifyUnlock(token)
-              }}
-              onVerifyError={() =>
-                setQueryError(
-                  t(
-                    'Failed to load human verification widget. Check your network and refresh.'
-                  )
-                )
-              }
-              onClaimToken={setClaimToken}
-              onClaimTurnstileError={() => {
-                setClaimToken('')
-                setClaimNotice({
-                  kind: 'err',
-                  text: t(
-                    'Failed to load human verification widget. Check your network and refresh.'
-                  ),
-                })
-              }}
-              onStartClaim={() => {
-                void handleStartClaim()
-              }}
-            />
-          </div>
-
-          <div className='min-w-0'>
-            <EndpointGuideRail poolType={poolType} />
-          </div>
-        </div>
-
-        {usage && (
-          <div className='space-y-8'>
-            <UsageReportSection
-              poolType={poolType}
-              usage={usage}
-              queriedAtSec={queriedAtSec}
-            />
-            {logs && <TokenLogsSection poolType={poolType} logs={logs} />}
-          </div>
-        )}
-
-        {poolType === 'novelai' && <SharedPoolSection />}
+        {mainContent}
 
         <footer className='border-border text-muted-foreground flex flex-wrap items-center justify-between gap-4 border-t pt-6 text-xs'>
           <span>

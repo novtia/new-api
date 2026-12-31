@@ -74,24 +74,83 @@ type novelAIUpstreamSubscriptionPayload struct {
 	} `json:"usage"`
 }
 
-// NovelAISubscription relays NovelAI's GET /user/subscription to an eligible
-// NovelAI channel and returns the upstream subscription/Anlas/Opus JSON verbatim.
+// NovelAISubscription returns the sanitized, policy-allocated shared pool
+// aggregate for public pool keys (never exposing the owner's raw upstream
+// balance or billing metadata), and relays GET /user/subscription verbatim for
+// private/admin NovelAI keys.
 func NovelAISubscription(c *gin.Context) {
 	if common.GetContextKeyBool(c, constant.ContextKeyTokenIsPublicPool) {
 		mode := novelaipool.RoutingMode()
+		onlineKeys := 0
+		idleKeys := 0
+		hasOpus := false
+		totalUsagePct := 0.0
+		totalAnlas := 0
+		hadSource := false
+
 		if mode != novelaipool.RoutingDisabled {
-			agg, err := novelaipool.BuildSubscriptionAggregate()
+			summary, err := novelaipool.BuildSummary("")
 			if err != nil {
 				writeNovelAIError(c, http.StatusServiceUnavailable, "shared pool subscription unavailable")
 				return
 			}
-			online, _ := agg["online_keys"].(int)
-			if mode == novelaipool.RoutingContributedOnly || online > 0 {
-				c.Header("Cache-Control", "no-store")
-				c.JSON(http.StatusOK, agg)
-				return
+			hadSource = true
+			onlineKeys += summary.OnlineKeys
+			idleKeys += summary.IdleKeys
+			totalUsagePct += summary.TotalAvailableUsage
+			totalAnlas += summary.TotalAvailableAnlas
+			if summary.OnlineKeys > 0 {
+				hasOpus = true
 			}
 		}
+
+		if mode != novelaipool.RoutingContributedOnly {
+			if rawOfficial := getOfficialNovelAIPoolRaw(c.Request.Context()); rawOfficial != nil {
+				hadSource = true
+				pool, _ := model.PickPublicPoolByType(model.PublicPoolTypeNovelAI)
+				policy := model.ParseNovelAIPoolPolicy(pool)
+				official := buildOfficialPoolSummary(rawOfficial, policy)
+				onlineKeys += official.OnlineKeys
+				idleKeys += official.OnlineKeys
+				totalUsagePct += official.AvailableUsagePercent
+				totalAnlas += official.AvailableAnlas
+				if official.HasOpus && policy.AllowUsageQuota {
+					hasOpus = true
+				}
+			}
+		}
+
+		if !hadSource && onlineKeys == 0 {
+			writeNovelAIError(c, http.StatusServiceUnavailable, "shared pool subscription unavailable")
+			return
+		}
+
+		totalUsagePct = math.Round(max(totalUsagePct, 0)*100) / 100
+		usagePct := math.Round(min(totalUsagePct, 100)*100) / 100
+		purchasedPct := math.Round(max(totalUsagePct-100, 0)*100) / 100
+		tier := 0
+		if hasOpus && onlineKeys > 0 {
+			tier = 3
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{
+			"tier":   tier,
+			"active": onlineKeys > 0,
+			"trainingStepsLeft": gin.H{
+				"fixedTrainingStepsLeft": max(totalAnlas, 0),
+				"purchasedTrainingSteps": 0,
+			},
+			"usage": gin.H{
+				"percent":          usagePct,
+				"purchasedPercent": purchasedPct,
+				"isNegative":       totalUsagePct <= 0,
+			},
+			"shared_pool":  true,
+			"online_keys":  onlineKeys,
+			"idle_keys":    idleKeys,
+			"routing_mode": mode,
+		})
+		return
 	}
 	candidates, errStatus, errMsg := resolveNovelAISubscriptionChannels(c)
 	if errStatus != 0 {

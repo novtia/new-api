@@ -22,6 +22,7 @@ import { StrictMode, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ThemeProvider, useTheme } from '@/context/theme-provider'
+import { api } from '@/lib/api'
 import { THEME_STORAGE_KEYS } from '@/lib/theme-storage'
 
 import { PublicPoolPage } from '../index'
@@ -126,10 +127,35 @@ const logsPayload = {
   ],
 }
 
+const signedInAuth = {
+  data: {
+    success: true,
+    data: {
+      user: {
+        id: 1,
+        discord_id: '1443179122162401299',
+        username: 'moyan',
+        display_name: 'Moyan',
+        avatar_url: '',
+        is_admin: false,
+      },
+      discord_available: true,
+      turnstile_enabled: true,
+      turnstile_site_key: 'site-key',
+    },
+  },
+}
+
 describe('PublicPoolPage', () => {
   beforeEach(() => {
     window.localStorage.clear()
     window.history.replaceState(null, '', '/novelai')
+    vi.spyOn(api, 'get').mockImplementation((url) => {
+      if (url === '/api/gallery/auth/me') {
+        return Promise.resolve(signedInAuth)
+      }
+      return Promise.reject(new Error(`unexpected api.get: ${url}`))
+    })
   })
 
   afterEach(() => {
@@ -370,5 +396,136 @@ describe('PublicPoolPage', () => {
         value: originalMatchMedia,
       })
     }
+  })
+
+  it('shows a single Discord opening login screen when signed out and claims via session when signed in', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          user: null,
+          discord_available: true,
+          turnstile_enabled: false,
+          turnstile_site_key: '',
+        },
+      },
+    })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          ...novelaiConfig.data,
+          turnstile_enabled: false,
+          turnstile_site_key: '',
+        },
+      })
+    )
+
+    const { unmount } = render(<PublicPoolPage poolType='novelai' />)
+    expect(
+      await screen.findByRole('button', { name: 'Sign in with Discord' })
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('shared-pool-section')).not.toBeInTheDocument()
+    unmount()
+
+    vi.spyOn(api, 'get').mockImplementation((url) => {
+      if (url === '/api/novelai/pool/recent-calls') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 1,
+                  created_at: Math.floor(Date.now() / 1000) - 30,
+                  user_name: '陈轩',
+                  model_name: 'nai-diffusion-5-full-inpainting',
+                  image_size: '832x1216',
+                  image_count: 1,
+                  use_time: 4,
+                  billing_source: 'novelai_official',
+                },
+                {
+                  id: 2,
+                  created_at: Math.floor(Date.now() / 1000) - 60,
+                  user_name: 'Noititia',
+                  model_name: 'nai-diffusion-5-full',
+                  image_size: '1024x1024',
+                  image_count: 2,
+                  use_time: 5,
+                  billing_source: 'contributed_pool',
+                },
+              ],
+            },
+          },
+        })
+      }
+      return Promise.resolve(signedInAuth)
+    })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+      const target = String(url)
+      if (target.startsWith('/api/public_key/config')) {
+        return Promise.resolve(
+          jsonResponse({
+            success: true,
+            data: {
+              ...novelaiConfig.data,
+              turnstile_enabled: false,
+              turnstile_site_key: '',
+            },
+          })
+        )
+      }
+      if (target === '/api/public_key/claim') {
+        return Promise.resolve(
+          jsonResponse({
+            success: true,
+            data: {
+              key: 'nai-session-claimed-key',
+              pool_type: 'novelai',
+              discord_name: 'Moyan',
+              existing: true,
+              daily_cap_count: 50,
+              daily_cap_images: 20,
+            },
+          })
+        )
+      }
+      if (target === '/api/usage/token/') {
+        return Promise.resolve(jsonResponse(usagePayload))
+      }
+      if (target === '/api/log/token') {
+        return Promise.resolve(jsonResponse(logsPayload))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${target}`))
+    })
+
+    const user = userEvent.setup()
+    render(<PublicPoolPage poolType='novelai' />)
+    expect(await screen.findByTestId('shared-pool-section')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Claim my key' }))
+    await waitFor(() =>
+      expect(
+        screen.getByText('Daily Image & Request Limits')
+      ).toBeInTheDocument()
+    )
+    const claimCall = fetchMock.mock.calls.find(
+      ([url]) => String(url) === '/api/public_key/claim'
+    )
+    expect(claimCall?.[1]).toMatchObject({
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+
+    await user.click(screen.getByRole('tab', { name: 'Recent calls (50)' }))
+    expect(await screen.findByText('陈轩')).toBeInTheDocument()
+    expect(screen.getByText('Noititia')).toBeInTheDocument()
+    expect(
+      screen.getByText('nai-diffusion-5-full-inpainting')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Showing the latest 50 calls across the public pool.')
+    ).toBeInTheDocument()
   })
 })
