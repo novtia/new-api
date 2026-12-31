@@ -30,6 +30,17 @@ import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
+export function isNovelAILog(
+  other: LogOtherData | null | undefined,
+  group?: string | null
+): boolean {
+  if (group?.trim().toLowerCase() === 'novelai') return true
+  return (
+    other?.billing_source === 'contributed_pool' ||
+    other?.billing_source === 'novelai_official'
+  )
+}
+
 export { normalizeTierLabel }
 
 const PARAM_OVERRIDE_ACTION_MAP: Record<string, string> = {

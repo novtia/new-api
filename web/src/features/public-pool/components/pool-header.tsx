@@ -38,6 +38,7 @@ export function PoolHeader(props: PoolHeaderProps) {
 
   const capDisplay = formatPoolCapUSD(props.config?.daily_cap_usd, locale)
   const capImages = props.config?.daily_cap_images ?? 0
+  const capCount = props.config?.daily_cap_count ?? 0
 
   let statusVariant: 'secondary' | 'destructive' | 'outline' = 'outline'
   let statusText = t('Checking pool status')
@@ -72,7 +73,15 @@ export function PoolHeader(props: PoolHeaderProps) {
                 })
               : t('Unlimited'),
         },
-        { label: t('Daily quota'), value: capDisplay },
+        {
+          label: t('Daily requests'),
+          value:
+            capCount > 0
+              ? t('{{value}} requests', {
+                  value: formatPoolCount(capCount, locale),
+                })
+              : t('Unlimited'),
+        },
         { label: t('Concurrency'), value: t('1 job') },
         { label: t('Reset time'), value: '00:00 CST' },
       ]

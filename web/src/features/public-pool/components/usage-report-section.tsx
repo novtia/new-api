@@ -23,8 +23,6 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNovelAIPercent } from '@/lib/format'
-
 import {
   formatCountdown,
   formatPoolCount,
@@ -65,15 +63,11 @@ export function UsageReportSection(props: UsageReportSectionProps) {
   const usage = props.usage
   const pp = usage.public_pool?.is_pool_child ? usage.public_pool : null
   const isNovelAI = props.poolType === 'novelai'
-  const formatQuotaValue = (value: number, total: number) =>
-    isNovelAI
-      ? formatNovelAIPercent(value, total, locale)
-      : formatPoolQuota(value, locale)
 
   let reportTitle = t('Quota Overview')
   if (pp) {
     reportTitle = isNovelAI
-      ? t('Daily Images & Quota')
+      ? t('Daily Image & Request Limits')
       : t('Daily Quota & Rate Limit')
   }
 
@@ -85,21 +79,77 @@ export function UsageReportSection(props: UsageReportSectionProps) {
   }
 
   const cells: LedgerCell[] = []
-  if (pp) {
-    const leftQuota = Math.max(pp.daily_cap_quota - pp.daily_used_quota, 0)
+  if (pp && isNovelAI) {
+    const imgCap = pp.daily_cap_images ?? 0
+    const imgUsed = pp.daily_used_images ?? 0
+    const reqCap = pp.daily_cap_count ?? 0
+    const reqUsed = pp.daily_used_count ?? 0
+    const imgLeft = Math.max(imgCap - imgUsed, 0)
+    const reqLeft = Math.max(reqCap - reqUsed, 0)
+    const imgPct =
+      imgCap > 0 ? Math.min(100, Math.round((imgUsed / imgCap) * 100)) : undefined
+    const reqPct =
+      reqCap > 0 ? Math.min(100, Math.round((reqUsed / reqCap) * 100)) : undefined
+    let imgTone: 'ok' | 'bad' | undefined
+    if (imgCap > 0) {
+      imgTone = imgLeft > 0 && pp.pool_available ? 'ok' : 'bad'
+    }
+    let reqTone: 'ok' | 'bad' | undefined
+    if (reqCap > 0) {
+      reqTone = reqLeft > 0 && pp.pool_available ? 'ok' : 'bad'
+    }
+    cells.push(
+      {
+        label: t('Remaining images today'),
+        value:
+          imgCap > 0
+            ? t('{{value}} images', { value: formatPoolCount(imgLeft, locale) })
+            : t('Unlimited'),
+        tone: imgTone,
+        sub:
+          imgCap > 0
+            ? `${t('Used')} ${formatPoolCount(imgUsed, locale)} / ${formatPoolCount(imgCap, locale)}`
+            : `${t('Used today')} ${formatPoolCount(imgUsed, locale)}`,
+        percent: imgPct,
+      },
+      {
+        label: t('Remaining requests today'),
+        value:
+          reqCap > 0
+            ? formatPoolCount(reqLeft, locale)
+            : t('Unlimited'),
+        tone: reqTone,
+        sub:
+          reqCap > 0
+            ? `${t('Used')} ${formatPoolCount(reqUsed, locale)} / ${formatPoolCount(reqCap, locale)}`
+            : `${t('Used today')} ${formatPoolCount(reqUsed, locale)}`,
+        percent: reqPct,
+      },
+      {
+        label: t('Images generated today'),
+        value: formatPoolCount(imgUsed, locale),
+        sub: `${t('Requests today')} ${formatPoolCount(reqUsed, locale)}`,
+      },
+      {
+        label: t('Next reset'),
+        value: '—',
+        sub: t('00:00 Asia/Shanghai'),
+        countdownTarget: pp.reset_at || undefined,
+      }
+    )
+  } else if (pp) {
+    const dailyCapQuota = pp.daily_cap_quota ?? 0
+    const dailyUsedQuota = pp.daily_used_quota ?? 0
+    const hourlyCapQuota = pp.hourly_cap_quota ?? 0
+    const hourlyUsedQuota = pp.hourly_used_quota ?? 0
+    const leftQuota = Math.max(dailyCapQuota - dailyUsedQuota, 0)
     const usedPct =
-      pp.daily_cap_quota > 0
-        ? Math.min(
-            100,
-            Math.round((pp.daily_used_quota / pp.daily_cap_quota) * 100)
-          )
+      dailyCapQuota > 0
+        ? Math.min(100, Math.round((dailyUsedQuota / dailyCapQuota) * 100))
         : 0
     const hourPct =
-      pp.hourly_cap_quota > 0
-        ? Math.min(
-            100,
-            Math.round((pp.hourly_used_quota / pp.hourly_cap_quota) * 100)
-          )
+      hourlyCapQuota > 0
+        ? Math.min(100, Math.round((hourlyUsedQuota / hourlyCapQuota) * 100))
         : 0
     const reqPct =
       pp.daily_cap_count > 0
@@ -108,27 +158,18 @@ export function UsageReportSection(props: UsageReportSectionProps) {
             Math.round((pp.daily_used_count / pp.daily_cap_count) * 100)
           )
         : undefined
-    const imgPct =
-      pp.daily_cap_images > 0
-        ? Math.min(
-            100,
-            Math.round((pp.daily_used_images / pp.daily_cap_images) * 100)
-          )
-        : undefined
 
     const quotaCell: LedgerCell = {
       label: t('Remaining quota today'),
-      value: formatQuotaValue(leftQuota, pp.daily_cap_quota),
+      value: formatPoolQuota(leftQuota, locale),
       tone: leftQuota > 0 && pp.pool_available ? 'ok' : 'bad',
-      sub: `${t('Used')} ${formatQuotaValue(pp.daily_used_quota, pp.daily_cap_quota)}`,
+      sub: `${t('Used')} ${formatPoolQuota(dailyUsedQuota, locale)}`,
       percent: usedPct,
     }
     const hourCell: LedgerCell = {
       label: t('Last 1 hour usage'),
-      value: formatQuotaValue(pp.hourly_used_quota, pp.hourly_cap_quota),
-      sub: isNovelAI
-        ? t('Hourly limit 100%')
-        : `${t('Limit')} ${formatQuotaValue(pp.hourly_cap_quota, pp.hourly_cap_quota)}`,
+      value: formatPoolQuota(hourlyUsedQuota, locale),
+      sub: `${t('Limit')} ${formatPoolQuota(hourlyCapQuota, locale)}`,
       percent: hourPct,
     }
     const reqCell: LedgerCell = {
@@ -148,43 +189,37 @@ export function UsageReportSection(props: UsageReportSectionProps) {
           : t('Unlimited'),
       percent: reqPct,
     }
-    let imgTone: 'ok' | 'bad' | undefined
-    if (pp.daily_cap_images > 0) {
-      imgTone =
-        pp.daily_used_images < pp.daily_cap_images && pp.pool_available
-          ? 'ok'
-          : 'bad'
-    }
-    const imgCell: LedgerCell = {
-      label: t('Remaining images today'),
-      value:
-        pp.daily_cap_images > 0
-          ? t('{{value}} images', {
-              value: formatPoolCount(
-                Math.max(pp.daily_cap_images - pp.daily_used_images, 0),
-                locale
-              ),
-            })
-          : t('Unlimited'),
-      tone: imgTone,
-      sub:
-        pp.daily_cap_images > 0
-          ? `${t('Used')} ${formatPoolCount(pp.daily_used_images, locale)} / ${formatPoolCount(pp.daily_cap_images, locale)}`
-          : `${t('Used today')} ${formatPoolCount(pp.daily_used_images, locale)}`,
-      percent: imgPct,
-    }
     const resetCell: LedgerCell = {
       label: t('Next reset'),
       value: '—',
       sub: t('00:00 Asia/Shanghai'),
       countdownTarget: pp.reset_at || undefined,
     }
-
-    if (isNovelAI && pp.daily_cap_images > 0) {
-      cells.push(imgCell, quotaCell, hourCell, resetCell)
-    } else {
-      cells.push(quotaCell, hourCell, reqCell, resetCell)
-    }
+    cells.push(quotaCell, hourCell, reqCell, resetCell)
+  } else if (isNovelAI) {
+    const expTs = Number(usage.expires_at ?? 0)
+    const expired = expTs > 0 && expTs * 1000 < Date.now()
+    cells.push(
+      {
+        label: t('Key billing'),
+        value: t('Opus / Anlas'),
+        sub: t('Tracked upstream, never in USD'),
+      },
+      {
+        label: t('Concurrency'),
+        value: t('1 job'),
+        sub: t('Native NovelAI endpoints'),
+      },
+      {
+        label: t('Expiration'),
+        value: expTs > 0 ? formatPoolDateTime(expTs).slice(0, 10) : t('Never'),
+        tone: expired ? 'bad' : undefined,
+        sub:
+          expTs > 0
+            ? `${formatPoolDateTime(expTs).slice(11)}${expired ? ` (${t('Expired')})` : ''}`
+            : t('Valid indefinitely'),
+      }
+    )
   } else {
     const unlimited = Boolean(usage.unlimited_quota)
     const avail = Number(usage.total_available ?? 0)
@@ -200,16 +235,16 @@ export function UsageReportSection(props: UsageReportSectionProps) {
     cells.push(
       {
         label: t('Remaining quota'),
-        value: unlimited ? t('Unlimited') : formatQuotaValue(avail, total),
+        value: unlimited ? t('Unlimited') : formatPoolQuota(avail, locale),
         tone: unlimited || avail > 0 ? 'ok' : 'bad',
         sub: unlimited
           ? t('No total cap')
-          : `${t('Used')} ${formatQuotaValue(used, total)}`,
+          : `${t('Used')} ${formatPoolQuota(used, locale)}`,
         percent: usedRatio !== undefined ? 100 - usedRatio : undefined,
       },
       {
         label: t('Used'),
-        value: formatQuotaValue(used, total),
+        value: formatPoolQuota(used, locale),
         sub:
           usedRatio !== undefined
             ? t('{{percent}}% of total', { percent: usedRatio })
@@ -218,10 +253,7 @@ export function UsageReportSection(props: UsageReportSectionProps) {
       },
       {
         label: t('Total quota'),
-        value: (() => {
-          if (unlimited) return t('Unlimited')
-          return isNovelAI ? '100%' : formatQuotaValue(total, total)
-        })(),
+        value: unlimited ? t('Unlimited') : formatPoolQuota(total, locale),
         sub: t('Standard key'),
       },
       {
@@ -247,17 +279,17 @@ export function UsageReportSection(props: UsageReportSectionProps) {
     { label: t('Expiration'), value: expText },
   ]
   if (pp) {
-    metaRows.push(
-      {
-        label: t('Quota reset'),
-        value: `${formatPoolDateTime(pp.reset_at)} (${t('00:00 Asia/Shanghai')})`,
-      },
-      {
+    metaRows.push({
+      label: t('Quota reset'),
+      value: `${formatPoolDateTime(pp.reset_at)} (${t('00:00 Asia/Shanghai')})`,
+    })
+    if (!isNovelAI) {
+      metaRows.push({
         label: t('Last 1 hour'),
-        value: isNovelAI
-          ? formatQuotaValue(pp.hourly_used_quota, pp.hourly_cap_quota)
-          : `${formatQuotaValue(pp.hourly_used_quota, pp.hourly_cap_quota)} / ${formatQuotaValue(pp.hourly_cap_quota, pp.hourly_cap_quota)}`,
-      },
+        value: `${formatPoolQuota(pp.hourly_used_quota ?? 0, locale)} / ${formatPoolQuota(pp.hourly_cap_quota ?? 0, locale)}`,
+      })
+    }
+    metaRows.push(
       {
         label: t('Requests today'),
         value:

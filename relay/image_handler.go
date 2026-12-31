@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -125,7 +127,15 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		defer closer.Close()
 		requestBody = body
 	}
-	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
+	isNovelAI := info.RelayFormat == types.RelayFormatNovelAI
+	if isNovelAI {
+		// NovelAI is completely decoupled from USD billing; retain only the
+		// strict image quantity bound required by project safety invariants.
+		if imageCount < 1 || imageCount > dto.MaxImageN {
+			return types.NewErrorWithStatusCode(fmt.Errorf("image_count must be an integer between 1 and %d", dto.MaxImageN), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		info.ImageRequestCount = imageCount
+	} else if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
 		return billingErr
 	}
 
@@ -190,6 +200,35 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	}
 	if imageN > 0 {
 		logContent = append(logContent, common.NewMessage("Image count {{count}}", map[string]any{"count": imageN}))
+	}
+
+	if isNovelAI {
+		service.MarkRequestPolicySuccess(c, info.StreamStatus)
+		other := model.NewLogOther()
+		service.AppendRelayLogAdminInfo(c, info, other)
+		source := "novelai_official"
+		if common.GetContextKeyInt(c, constant.ContextKeyNovelAIContributedKeyId) > 0 {
+			source = "contributed_pool"
+		}
+		other.SetPublic("billing_source", source)
+		other.SetPublic("image_count", imageN)
+		if request.Size != "" {
+			other.SetPublic("image_size", request.Size)
+		}
+		useTimeSeconds := int(time.Since(info.StartTime).Seconds())
+		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
+			ChannelId:      info.ChannelId,
+			ModelName:      info.OriginModelName,
+			TokenName:      c.GetString("token_name"),
+			Quota:          0,
+			Content:        logContent,
+			TokenId:        info.TokenId,
+			UseTimeSeconds: useTimeSeconds,
+			IsStream:       info.IsStream,
+			Group:          info.UsingGroup,
+			Other:          other,
+		})
+		return nil
 	}
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), logContent)

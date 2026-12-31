@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	novelaipool "github.com/QuantumNous/new-api/service/novelai_pool"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -233,8 +234,34 @@ func GetPublicKeyConfig(c *gin.Context) {
 		return
 	}
 	_, errCode := publicKeyAvailable(poolType)
+	var dailyCount, dailyImages int
+	if poolType == model.PublicPoolTypeNovelAI {
+		if pool, err := model.PickPublicPoolByType(poolType); err == nil {
+			dailyCount, dailyImages = model.EffectivePoolCountCaps(pool)
+		}
+		sharedOnline := 0
+		if novelaipool.RoutingMode() != novelaipool.RoutingDisabled {
+			if summary, err := novelaipool.BuildSummary(""); err == nil {
+				sharedOnline = summary.OnlineKeys
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data": gin.H{
+				"pool_type":               poolType,
+				"available":               errCode == "",
+				"reason":                  errCode,
+				"turnstile_enabled":       common.TurnstileCheckEnabled,
+				"turnstile_site_key":      common.TurnstileSiteKey,
+				"daily_cap_count":         dailyCount,
+				"daily_cap_images":        dailyImages,
+				"shared_pool_online_keys": sharedOnline,
+			},
+		})
+		return
+	}
 	dailyCap := model.PublicPoolDailyCapQuota()
-	var dailyCount, dailyImages, poolAvailable int
+	var poolAvailable int
 	if pool, err := model.PickPublicPoolByType(poolType); err == nil {
 		dailyCap, _ = model.EffectivePoolCaps(pool)
 		dailyCount, dailyImages = model.EffectivePoolCountCaps(pool)
@@ -633,17 +660,21 @@ func PublicKeyRedeem(c *gin.Context) {
 		publicKeyFail(c, pkErrStateInvalid)
 		return
 	}
+	poolType := model.NormalizePublicPoolType(ticket.poolType)
+	data := gin.H{
+		"key":              ticket.key,
+		"pool_type":        poolType,
+		"discord_name":     ticket.discordName,
+		"existing":         ticket.existing,
+		"daily_cap_count":  ticket.dailyCount,
+		"daily_cap_images": ticket.dailyImages,
+	}
+	if poolType != model.PublicPoolTypeNovelAI {
+		data["daily_cap_usd"] = quotaToUSD(ticket.dailyCap)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data": gin.H{
-			"key":              ticket.key,
-			"pool_type":        model.NormalizePublicPoolType(ticket.poolType),
-			"discord_name":     ticket.discordName,
-			"existing":         ticket.existing,
-			"daily_cap_usd":    quotaToUSD(ticket.dailyCap),
-			"daily_cap_count":  ticket.dailyCount,
-			"daily_cap_images": ticket.dailyImages,
-		},
+		"data":    data,
 	})
 }
 

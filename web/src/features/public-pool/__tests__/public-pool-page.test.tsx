@@ -50,6 +50,10 @@ vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({ status: null, loading: false, error: null }),
 }))
 
+vi.mock('../components/shared-pool-section', () => ({
+  SharedPoolSection: () => <div data-testid='shared-pool-section' />,
+}))
+
 vi.mock('@/components/turnstile', () => ({
   Turnstile: (props: { onVerify: (token: string) => void }) => (
     <button
@@ -76,10 +80,8 @@ const novelaiConfig = {
     reason: '',
     turnstile_enabled: true,
     turnstile_site_key: 'site-key',
-    daily_cap_usd: 5,
     daily_cap_count: 50,
     daily_cap_images: 20,
-    pool_available_usd: 100,
   },
 }
 
@@ -87,20 +89,14 @@ const usagePayload = {
   success: true,
   data: {
     name: 'visitor-key',
-    total_available: 2_500_000,
-    total_granted: 5_000_000,
-    total_used: 2_500_000,
-    unlimited_quota: false,
+    key_kind: 'novelai',
+    key_prefix: 'nai-',
     model_limits_enabled: true,
     model_limits: { 'nai-diffusion-5-full': true },
     expires_at: 0,
     public_pool: {
       is_pool_child: true,
       pool_type: 'novelai',
-      daily_cap_quota: 2_500_000,
-      daily_used_quota: 500_000,
-      hourly_cap_quota: 1_000_000,
-      hourly_used_quota: 200_000,
       reset_at: Math.floor(Date.now() / 1000) + 3600,
       pool_available: true,
       daily_cap_count: 50,
@@ -119,10 +115,13 @@ const logsPayload = {
       type: 2,
       created_at: Math.floor(Date.now() / 1000) - 60,
       model_name: 'nai-diffusion-5-full',
-      prompt_tokens: 0,
-      completion_tokens: 0,
       use_time: 4,
-      quota: 500_000,
+      quota: 0,
+      other: JSON.stringify({
+        billing_source: 'contributed_pool',
+        image_count: 1,
+        image_size: '832x1216',
+      }),
     },
   ],
 }
@@ -150,11 +149,10 @@ describe('PublicPoolPage', () => {
           jsonResponse({
             success: true,
             data: {
-              key: 'sk-claimed-novelai-key',
+              key: 'nai-claimed-novelai-key',
               pool_type: 'novelai',
               discord_name: 'moyan',
               existing: false,
-              daily_cap_usd: 5,
               daily_cap_count: 50,
               daily_cap_images: 20,
             },
@@ -179,9 +177,14 @@ describe('PublicPoolPage', () => {
 
     expect(window.location.hash).toBe('')
     await waitFor(() =>
-      expect(screen.getByText('Daily Images & Quota')).toBeInTheDocument()
+      expect(
+        screen.getByText('Daily Image & Request Limits')
+      ).toBeInTheDocument()
     )
-    expect(screen.getByText('80%')).toBeInTheDocument()
+    expect(screen.getByText('16 images')).toBeInTheDocument()
+    expect(screen.getByText('45')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('$')
+    expect(document.body.textContent).not.toContain('Input Tokens')
 
     const redeemCalls = fetchMock.mock.calls.filter(
       ([url]) => String(url) === '/api/public_key/redeem'
@@ -206,7 +209,7 @@ describe('PublicPoolPage', () => {
     await user.click(rememberCheckbox)
     expect(
       window.localStorage.getItem(getSavedKeyStorageKey('novelai'))
-    ).toContain('sk-claimed-novelai-key')
+    ).toContain('nai-claimed-novelai-key')
 
     await user.click(rememberCheckbox)
     expect(
@@ -259,9 +262,14 @@ describe('PublicPoolPage', () => {
     await user.click(verifyButtons[0])
 
     await waitFor(() =>
-      expect(screen.getByText('Daily Images & Quota')).toBeInTheDocument()
+      expect(
+        screen.getByText('Daily Image & Request Limits')
+      ).toBeInTheDocument()
     )
-    expect(screen.getByText('80%')).toBeInTheDocument()
+    expect(screen.getByText('16 images')).toBeInTheDocument()
+    expect(screen.getByText('45')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('$')
+    expect(document.body.textContent).not.toContain('Input Tokens')
 
     const usageCall = fetchMock.mock.calls.find(
       ([url]) => String(url) === '/api/usage/token/'

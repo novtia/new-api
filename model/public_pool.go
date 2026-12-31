@@ -167,8 +167,19 @@ func EffectivePoolCountCaps(pool *Token) (requests, images int) {
 // PropagatePoolLimits 把公益密钥当前的访客限额同步给它名下已领取的所有访客 Key，
 // 管理员在后台调整限额后立即对已有访客生效。
 func PropagatePoolLimits(pool *Token) error {
-	daily, hourly := EffectivePoolCaps(pool)
 	requests, images := EffectivePoolCountCaps(pool)
+	if isNovelAIToken(pool) {
+		return DB.Model(&Token{}).Where("pool_parent_id = ?", pool.Id).
+			Updates(map[string]any{
+				"unlimited_quota":  true,
+				"remain_quota":     0,
+				"daily_cap_quota":  0,
+				"hourly_cap_quota": 0,
+				"daily_cap_count":  requests,
+				"daily_cap_images": images,
+			}).Error
+	}
+	daily, hourly := EffectivePoolCaps(pool)
 	return DB.Model(&Token{}).Where("pool_parent_id = ?", pool.Id).
 		Updates(map[string]any{
 			"daily_cap_quota":  daily,
@@ -178,8 +189,17 @@ func PropagatePoolLimits(pool *Token) error {
 		}).Error
 }
 
+func isNovelAIToken(t *Token) bool {
+	if t == nil {
+		return false
+	}
+	return t.EffectiveKeyKind() == TokenKeyKindNovelAI ||
+		NormalizePublicPoolType(t.PublicPoolType) == PublicPoolTypeNovelAI
+}
+
 type poolLink struct {
-	parentID int
+	parentID  int
+	isNovelAI bool
 }
 
 // poolLinks 缓存 tokenID -> 公益池关系。nil 值表示该令牌不是访客 Key。
@@ -203,12 +223,15 @@ func getPoolLink(tokenID int) (*poolLink, error) {
 		return v.(*poolLink), nil
 	}
 	var t Token
-	if err := DB.Select("id", "pool_parent_id").Where("id = ?", tokenID).Take(&t).Error; err != nil {
+	if err := DB.Select("id", "pool_parent_id", "key_kind", "public_pool_type", "group").Where("id = ?", tokenID).Take(&t).Error; err != nil {
 		return nil, err
 	}
 	var link *poolLink
 	if t.PoolParentId != 0 {
-		link = &poolLink{parentID: t.PoolParentId}
+		link = &poolLink{
+			parentID:  t.PoolParentId,
+			isNovelAI: isNovelAIToken(&t),
+		}
 	}
 	poolLinks.Store(tokenID, link)
 	return link, nil
@@ -223,11 +246,16 @@ func loadPoolParent(parentID int) (*Token, error) {
 }
 
 func poolParentUsable(p *Token) bool {
-	if !p.IsPublicPool || p.Status != common.TokenStatusEnabled {
+	if p == nil || !p.IsPublicPool || p.Status != common.TokenStatusEnabled {
 		return false
 	}
 	if p.ExpiredTime != -1 && p.ExpiredTime < common.GetTimestamp() {
 		return false
+	}
+	// NovelAI public pools are completely decoupled from USD quota and governed
+	// solely by per-visitor daily image/request caps and upstream Opus/Anlas.
+	if isNovelAIToken(p) {
+		return true
 	}
 	if !p.UnlimitedQuota {
 		if p.RemainQuota <= 0 {
@@ -274,26 +302,29 @@ func validatePoolChild(tokenID int) error {
 	}
 	// 窗口额度已用尽时在鉴权阶段直接拒绝，覆盖不经过统一预扣的计费路径（如异步任务）。
 	var t Token
-	if err := DB.Select("id", "daily_cap_quota", "daily_used_quota", "daily_reset_day",
+	if err := DB.Select("id", "key_kind", "public_pool_type", "group",
+		"daily_cap_quota", "daily_used_quota", "daily_reset_day",
 		"hourly_cap_quota", "hourly_used_quota", "hourly_window",
 		"daily_cap_count", "daily_used_count", "daily_cap_images", "daily_used_images").
 		Where("id = ?", tokenID).Take(&t).Error; err != nil {
 		return nil
 	}
 	info := GetPoolChildInfo(&Token{
-		PoolParentId: link.parentID, DailyCapQuota: t.DailyCapQuota, DailyUsedQuota: t.DailyUsedQuota,
+		PoolParentId: link.parentID, KeyKind: t.KeyKind, PublicPoolType: t.PublicPoolType, Group: t.Group,
+		DailyCapQuota: t.DailyCapQuota, DailyUsedQuota: t.DailyUsedQuota,
 		DailyResetDay: t.DailyResetDay, HourlyCapQuota: t.HourlyCapQuota, HourlyUsedQuota: t.HourlyUsedQuota,
 		HourlyWindow: t.HourlyWindow, DailyCapCount: t.DailyCapCount, DailyUsedCount: t.DailyUsedCount,
 		DailyCapImages: t.DailyCapImages, DailyUsedImages: t.DailyUsedImages,
 	}, time.Now())
-	if info.DailyCapQuota > 0 && info.DailyUsedQuota >= info.DailyCapQuota {
+	// NovelAI keys never enforce USD quota caps; only count/image caps apply.
+	if !link.isNovelAI && info.DailyCapQuota > 0 && info.DailyUsedQuota >= info.DailyCapQuota {
 		return ErrPublicPoolDailyLimit
 	}
 	// 图片张数用尽只在预留阶段拒绝：同一个 Key 仍可继续发文本请求，这里只拦请求次数。
 	if info.DailyCapCount > 0 && info.DailyUsedCount >= info.DailyCapCount {
 		return ErrPublicPoolDailyCountLimit
 	}
-	if info.HourlyCapQuota > 0 && info.HourlyUsedQuota >= info.HourlyCapQuota {
+	if !link.isNovelAI && info.HourlyCapQuota > 0 && info.HourlyUsedQuota >= info.HourlyCapQuota {
 		return ErrPublicPoolHourlyLim
 	}
 	return nil
@@ -487,6 +518,9 @@ func tryReservePoolChild(id int, key string, quota int) (reserved, handled bool,
 	if lerr != nil || link == nil {
 		return false, false, nil
 	}
+	if link.isNovelAI {
+		return true, true, nil
+	}
 
 	parent, perr := loadPoolParent(link.parentID)
 	if perr != nil || !poolParentUsable(parent) {
@@ -535,7 +569,7 @@ func poolChildRefund(id, quota int) {
 		return
 	}
 	link, err := getPoolLink(id)
-	if err != nil || link == nil {
+	if err != nil || link == nil || link.isNovelAI {
 		return
 	}
 	refundPoolChild(link, id, quota)
@@ -547,7 +581,7 @@ func poolChildConsume(id, quota int) {
 		return
 	}
 	link, err := getPoolLink(id)
-	if err != nil || link == nil {
+	if err != nil || link == nil || link.isNovelAI {
 		return
 	}
 	now := time.Now()
@@ -606,17 +640,20 @@ func GetPoolChildInfo(token *Token, now time.Time) PoolChildInfo {
 	if token == nil || token.PoolParentId == 0 {
 		return PoolChildInfo{}
 	}
+	isNovelAI := isNovelAIToken(token)
 	info := PoolChildInfo{
 		IsPoolChild:     true,
-		DailyCapQuota:   token.DailyCapQuota,
-		DailyUsedQuota:  token.DailyUsedQuota,
-		HourlyCapQuota:  token.HourlyCapQuota,
-		HourlyUsedQuota: token.HourlyUsedQuota,
 		ResetAt:         PoolNextResetAt(now),
 		DailyCapCount:   token.DailyCapCount,
 		DailyUsedCount:  token.DailyUsedCount,
 		DailyCapImages:  token.DailyCapImages,
 		DailyUsedImages: token.DailyUsedImages,
+	}
+	if !isNovelAI {
+		info.DailyCapQuota = token.DailyCapQuota
+		info.DailyUsedQuota = token.DailyUsedQuota
+		info.HourlyCapQuota = token.HourlyCapQuota
+		info.HourlyUsedQuota = token.HourlyUsedQuota
 	}
 	if token.DailyResetDay != PoolDayKey(now) {
 		info.DailyUsedQuota = 0
@@ -629,6 +666,13 @@ func GetPoolChildInfo(token *Token, now time.Time) PoolChildInfo {
 	if parent, err := loadPoolParent(token.PoolParentId); err == nil {
 		info.PoolAvailable = poolParentUsable(parent)
 		info.PoolType = NormalizePublicPoolType(parent.PublicPoolType)
+	}
+	if isNovelAI {
+		info.PoolType = PublicPoolTypeNovelAI
+		info.DailyCapQuota = 0
+		info.DailyUsedQuota = 0
+		info.HourlyCapQuota = 0
+		info.HourlyUsedQuota = 0
 	}
 	return info
 }

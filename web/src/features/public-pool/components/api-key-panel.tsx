@@ -87,10 +87,15 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
   let metaText = 'Discord OAuth'
   let metaToneClass = 'text-muted-foreground'
   if (showSaved && props.savedKey) {
-    const capPart =
-      props.savedKey.capUsd > 0
-        ? ` · ${t('Daily {{cap}}', { cap: formatPoolCapUSD(props.savedKey.capUsd, locale) })}`
-        : ''
+    let capPart = ''
+    if (isNovelAI) {
+      const savedImages = props.savedKey.capImages ?? 0
+      if (savedImages > 0) {
+        capPart = ` · ${t('Daily {{count}} images', { count: savedImages })}`
+      }
+    } else if ((props.savedKey.capUsd ?? 0) > 0) {
+      capPart = ` · ${t('Daily {{cap}}', { cap: formatPoolCapUSD(props.savedKey.capUsd, locale) })}`
+    }
     metaText = `${props.savedKey.name || t('Visitor')} · ${t('Claimed')}${capPart}`
     metaToneClass = 'text-success'
   } else if (props.savedKey) {
@@ -103,6 +108,18 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
     metaToneClass = 'text-destructive'
   }
 
+  const novelAILimitParts: string[] = []
+  if (capImages > 0) {
+    novelAILimitParts.push(t('{{count}} images', { count: capImages }))
+  }
+  if (capCount > 0) {
+    novelAILimitParts.push(t('{{count}} requests', { count: capCount }))
+  }
+  const novelAILimitSummary =
+    novelAILimitParts.length > 0
+      ? novelAILimitParts.join(' / ')
+      : t('Unlimited')
+
   const rules = isNovelAI
     ? [
         t(
@@ -112,21 +129,11 @@ export function ApiKeyPanel(props: ApiKeyPanelProps) {
           'Keep NovelAI native endpoint paths and JSON payloads; only replace the base URL and Bearer key.'
         ),
         t(
-          'Daily cap: {{cap}}{{images}}{{requests}}, resets at 00:00 Asia/Shanghai, concurrency fixed at 1.',
-          {
-            cap: capDisplay,
-            images:
-              capImages > 0
-                ? ` / ${t('{{count}} images', { count: capImages })}`
-                : '',
-            requests:
-              capCount > 0
-                ? ` / ${t('{{count}} requests', { count: capCount })}`
-                : '',
-          }
+          'Daily cap: {{limits}}, resets at 00:00 Asia/Shanghai, concurrency fixed at 1.',
+          { limits: novelAILimitSummary }
         ),
         t(
-          'Quota comes from a shared public pool and pauses when exhausted. Do not resell or abuse.'
+          'Quota comes from the shared NovelAI image pool (Opus / Anlas) and pauses when exhausted. Do not resell or abuse.'
         ),
       ]
     : [

@@ -32,14 +32,16 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { formatLogQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatLogQuota, formatNumber } from '@/lib/format'
 
-import { hasToolSurcharge } from '../lib/format'
+import { hasToolSurcharge, isNovelAILog } from '../lib/format'
 import type { LogOtherData } from '../types'
 
 interface LogCostDisplayProps {
   quota: number
   other: LogOtherData | null
+  group?: string | null
   showBillingSource?: boolean
 }
 
@@ -79,7 +81,39 @@ function ToolSurchargeMarker() {
 }
 
 export function LogCostDisplay(props: LogCostDisplayProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  if (isNovelAILog(props.other, props.group)) {
+    const imgCount = props.other?.image_count
+    const label =
+      imgCount != null && imgCount > 0
+        ? t('{{count}} img', { count: formatNumber(imgCount, locale) })
+        : t('Opus / Anlas')
+    const sourceLabel =
+      props.other?.billing_source === 'contributed_pool'
+        ? t('Shared pool')
+        : t('Official')
+    return (
+      <div className='inline-flex w-fit items-center gap-1.5'>
+        <StatusBadge
+          type='badge'
+          variant={
+            props.other?.billing_source === 'contributed_pool'
+              ? 'info'
+              : 'neutral'
+          }
+          size='lg'
+          copyable={false}
+          className='font-semibold tabular-nums'
+        >
+          <span className='whitespace-nowrap'>{label}</span>
+          <span className='text-muted-foreground ml-1 text-[11px] font-normal'>
+            · {sourceLabel}
+          </span>
+        </StatusBadge>
+      </div>
+    )
+  }
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
   const quota = isSubscription

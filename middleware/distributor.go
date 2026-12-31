@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	novelaipool "github.com/QuantumNous/new-api/service/novelai_pool"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -97,7 +98,19 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 		}
-		if pinned || shouldSelectChannel {
+		isNovelAIPublicPoolReq := strings.HasPrefix(c.Request.URL.Path, "/ai/") &&
+			common.GetContextKeyBool(c, constant.ContextKeyTokenIsPublicPool)
+		novelAIPoolVirtual := false
+		if isNovelAIPublicPoolReq && !pinned && novelaipool.RoutingMode() == novelaipool.RoutingContributedOnly {
+			// Skip official channel selection so unused multi-key cursors are not advanced.
+			reqClass, ok := classifyNovelAIPoolRequest(c)
+			if !ok || !novelaipool.HasEligibleCandidate(reqClass) {
+				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelRequest.Model}))
+				return
+			}
+			setupVirtualNovelAIPoolContext(c, modelRequest.Model)
+			novelAIPoolVirtual = true
+		} else if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 			var selectErr *service.ChannelSelectError
 			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
@@ -117,23 +130,33 @@ func Distribute() func(c *gin.Context) {
 				})
 			}
 			if selectErr != nil {
-				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
-					logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
+				if selectErr.NoAvailableChannel && isNovelAIPublicPoolReq && !pinned && novelaipool.RoutingMode() != novelaipool.RoutingDisabled {
+					if reqClass, ok := classifyNovelAIPoolRequest(c); ok && novelaipool.HasEligibleCandidate(reqClass) {
+						setupVirtualNovelAIPoolContext(c, modelRequest.Model)
+						novelAIPoolVirtual = true
+					}
 				}
-				message := selectErr.Message
-				if selectErr.NoAvailableChannel {
-					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model)
-				} else if selectErr.MessageID != "" {
-					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
+				if !novelAIPoolVirtual {
+					if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
+						logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
+					}
+					message := selectErr.Message
+					if selectErr.NoAvailableChannel {
+						message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model)
+					} else if selectErr.MessageID != "" {
+						message = i18n.T(c, selectErr.MessageID, selectErr.Params)
+					}
+					abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
+					return
 				}
-				abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
-				return
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if !novelAIPoolVirtual {
+			SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		}
 		c.Next()
-		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
+		if channel != nil && common.GetContextKeyInt(c, constant.ContextKeyNovelAIContributedKeyId) == 0 && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}
@@ -710,6 +733,41 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 // extractModelNameFromGeminiPath 从 Gemini API URL 路径中提取模型名
 // 输入格式: /v1beta/models/gemini-2.0-flash:generateContent
 // 输出: gemini-2.0-flash
+func classifyNovelAIPoolRequest(c *gin.Context) (novelaipool.RequestClass, bool) {
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return novelaipool.RequestClass{}, false
+	}
+	body, err := storage.Bytes()
+	if err != nil {
+		return novelaipool.RequestClass{}, false
+	}
+	reqClass, err := novelaipool.ClassifyRequest(c.Request.URL.Path, body)
+	if err != nil {
+		return novelaipool.RequestClass{}, false
+	}
+	return reqClass, true
+}
+
+func setupVirtualNovelAIPoolContext(c *gin.Context, modelName string) {
+	c.Set("original_model", modelName)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 0)
+	common.SetContextKey(c, constant.ContextKeyChannelName, "novelai-shared-pool")
+	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, int64(0))
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeNovelAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, novelaipool.ImageBaseURL())
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{Proxy: novelaipool.ProxyURL()})
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{})
+	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any(nil))
+	common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any(nil))
+	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, "")
+	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, "")
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, false)
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, 0)
+	common.SetContextKey(c, constant.ContextKeyChannelAutoBan, false)
+	common.SetContextKey(c, constant.ContextKeyNovelAIVirtualPoolChannel, true)
+}
+
 func extractModelNameFromGeminiPath(path string) string {
 	// 查找 "/models/" 的位置
 	modelsPrefix := "/models/"

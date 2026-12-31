@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	novelaipool "github.com/QuantumNous/new-api/service/novelai_pool"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -162,16 +164,36 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		defer stopKeepAlive()
 	}
 
-	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
-		return
-	}
-	defer func() {
-		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
-	}()
-	// Counted after the refund defer is armed, so a rejected request also
-	// returns the quota it just reserved.
-	if newAPIError = service.ReservePoolUsage(relayInfo); newAPIError != nil {
-		return
+	if relayFormat == types.RelayFormatNovelAI {
+		// NovelAI is completely decoupled from USD billing; enforce only
+		// per-visitor daily request/image caps via ReservePoolUsage.
+		defer func() {
+			if newAPIError != nil {
+				service.RefundPoolUsage(relayInfo)
+			}
+		}()
+		if newAPIError = service.ReservePoolUsage(relayInfo); newAPIError != nil {
+			return
+		}
+		if common.GetContextKeyBool(c, constant.ContextKeyTokenIsPublicPool) {
+			newAPIError = relayNovelAIPublicPool(c, relayInfo)
+			if newAPIError == nil {
+				service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+			}
+			return
+		}
+	} else {
+		if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
+			return
+		}
+		defer func() {
+			newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
+		}()
+		// Counted after the refund defer is armed, so a rejected request also
+		// returns the quota it just reserved.
+		if newAPIError = service.ReservePoolUsage(relayInfo); newAPIError != nil {
+			return
+		}
 	}
 
 	retryParam := &service.RetryParam{
@@ -196,9 +218,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
-		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
-			newAPIError = billingErr
-			break
+		if relayFormat != types.RelayFormatNovelAI {
+			if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
+				newAPIError = billingErr
+				break
+			}
 		}
 
 		bodyStorage, bodyErr := common.GetBodyStorage(c)
@@ -303,6 +327,257 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		return true // 允许跨域
 	},
+}
+
+type novelAIChannelContextSnapshot struct {
+	values map[constant.ContextKey]any
+	exists map[constant.ContextKey]bool
+}
+
+var novelAIIsolatedContextKeys = []constant.ContextKey{
+	constant.ContextKeyChannelId,
+	constant.ContextKeyChannelName,
+	constant.ContextKeyChannelCreateTime,
+	constant.ContextKeyChannelBaseUrl,
+	constant.ContextKeyChannelType,
+	constant.ContextKeyChannelSetting,
+	constant.ContextKeyChannelOtherSetting,
+	constant.ContextKeyChannelParamOverride,
+	constant.ContextKeyChannelHeaderOverride,
+	constant.ContextKeyChannelOrganization,
+	constant.ContextKeyChannelAutoBan,
+	constant.ContextKeyChannelModelMapping,
+	constant.ContextKeyChannelStatusCodeMapping,
+	constant.ContextKeyChannelIsMultiKey,
+	constant.ContextKeyChannelMultiKeyIndex,
+	constant.ContextKeyChannelKey,
+	constant.ContextKeyNovelAIContributedKeyId,
+}
+
+func snapshotNovelAIChannelContext(c *gin.Context) novelAIChannelContextSnapshot {
+	snap := novelAIChannelContextSnapshot{
+		values: make(map[constant.ContextKey]any, len(novelAIIsolatedContextKeys)),
+		exists: make(map[constant.ContextKey]bool, len(novelAIIsolatedContextKeys)),
+	}
+	for _, key := range novelAIIsolatedContextKeys {
+		v, ok := c.Get(string(key))
+		snap.exists[key] = ok
+		if ok {
+			snap.values[key] = v
+		}
+	}
+	return snap
+}
+
+func (s novelAIChannelContextSnapshot) restore(c *gin.Context) {
+	for _, key := range novelAIIsolatedContextKeys {
+		if s.exists[key] {
+			c.Set(string(key), s.values[key])
+		} else {
+			delete(c.Keys, string(key))
+		}
+	}
+}
+
+func relayNovelAIPublicPool(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	body, err := storage.Bytes()
+	if err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	reqClass, err := novelaipool.ClassifyRequest(c.Request.URL.Path, body)
+	if err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+
+	routing := novelaipool.RoutingMode()
+	isVirtual := common.GetContextKeyBool(c, constant.ContextKeyNovelAIVirtualPoolChannel)
+	savedCtx := snapshotNovelAIChannelContext(c)
+	origReq := c.Request
+
+	runOfficial := func() *types.NewAPIError {
+		savedCtx.restore(c)
+		common.SetContextKey(c, constant.ContextKeyNovelAIContributedKeyId, 0)
+		relayInfo.DisablePing = false
+		if allowed, reason := checkOfficialNovelAIPoolPolicy(c.Request.Context(), reqClass); !allowed {
+			status := http.StatusForbidden
+			if reason == "max_pixels" || reason == "max_steps" || reason == "max_samples" ||
+				reason == "upscale_disabled" || reason == "encode_vibe_disabled" ||
+				reason == "img2img_disabled" || reason == "references_disabled" ||
+				reason == "v5_disabled" || reason == "anlas_disabled" {
+				status = http.StatusBadRequest
+			} else if reason == "reserve_usage_percent" || reason == "reserve_anlas" ||
+				reason == "reserve_fixed_anlas" || reason == "usage_quota_negative" {
+				status = http.StatusTooManyRequests
+			}
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("request rejected by official NovelAI pool policy: %s", reason),
+				types.ErrorCodeInvalidRequest,
+				status,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
+		if bodyErr := rewindNovelAIRequestBody(c); bodyErr != nil {
+			return bodyErr
+		}
+		return relay.ImageHelper(c, relayInfo)
+	}
+
+	runContributed := func() (*types.NewAPIError, bool) {
+		exclude := make(map[int]struct{})
+		maxAttempts := novelaipool.MaxRetries()
+		var lastErr *types.NewAPIError
+		attempted := false
+		for range maxAttempts {
+			if c.Writer.Written() {
+				return lastErr, attempted
+			}
+			lease := novelaipool.AcquireLease(c.Request.Context(), reqClass, exclude)
+			if lease == nil {
+				break
+			}
+			attempted = true
+			exclude[lease.ID] = struct{}{}
+
+			if bodyErr := rewindNovelAIRequestBody(c); bodyErr != nil {
+				lease.Release(novelaipool.ReleaseOutcome{StatusCode: http.StatusBadRequest})
+				return bodyErr, true
+			}
+
+			// Isolate contributed credentials completely from admin channel settings.
+			common.SetContextKey(c, constant.ContextKeyChannelId, 0)
+			common.SetContextKey(c, constant.ContextKeyChannelName, "novelai-shared-pool")
+			common.SetContextKey(c, constant.ContextKeyChannelCreateTime, int64(0))
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeNovelAI)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, novelaipool.ImageBaseURL())
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{Proxy: novelaipool.ProxyURL()})
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{})
+			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any(nil))
+			common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any(nil))
+			common.SetContextKey(c, constant.ContextKeyChannelOrganization, "")
+			common.SetContextKey(c, constant.ContextKeyChannelAutoBan, false)
+			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, "")
+			common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, "")
+			common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, false)
+			common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, 0)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, lease.APIKey)
+			common.SetContextKey(c, constant.ContextKeyNovelAIContributedKeyId, lease.ID)
+			relayInfo.DisablePing = true
+
+			attemptCtx, cancel := context.WithTimeout(origReq.Context(), novelaipool.RequestTimeout(relayInfo.IsStream))
+			c.Request = origReq.WithContext(attemptCtx)
+
+			attemptErr := func() *types.NewAPIError {
+				defer func() {
+					c.Request = origReq
+					cancel()
+				}()
+				return relay.ImageHelper(c, relayInfo)
+			}()
+
+			outcome := novelaipool.ReleaseOutcome{
+				TimedOut: errors.Is(attemptCtx.Err(), context.DeadlineExceeded),
+			}
+			if attemptErr == nil {
+				outcome.StatusCode = http.StatusOK
+				outcome.Completed = origReq.Context().Err() == nil && !outcome.TimedOut
+				if reqClass.Endpoint != "encode-vibe" {
+					if relayInfo.BillingImageCount != nil {
+						outcome.ImagesServed = *relayInfo.BillingImageCount
+					} else {
+						outcome.ImagesServed = max(relayInfo.ImageRequestCount, reqClass.Samples)
+					}
+				}
+				lease.Release(outcome)
+				return nil, true
+			}
+
+			outcome.StatusCode = attemptErr.StatusCode
+			if outcome.StatusCode == 0 {
+				outcome.NetworkError = true
+			}
+			lease.Release(outcome)
+			lastErr = attemptErr
+			logger.LogWarn(c, common.LogText("novelai shared pool attempt failed: contribution_id=%d status=%d", lease.ID, outcome.StatusCode))
+
+			if c.Writer.Written() {
+				return lastErr, true
+			}
+			if outcome.StatusCode == http.StatusBadRequest {
+				return lastErr, true
+			}
+		}
+		savedCtx.restore(c)
+		relayInfo.DisablePing = false
+		return lastErr, attempted
+	}
+
+	switch routing {
+	case novelaipool.RoutingDisabled:
+		if isVirtual {
+			return types.NewErrorWithStatusCode(errors.New("shared pool is disabled"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		return runOfficial()
+	case novelaipool.RoutingContributedOnly:
+		err, attempted := runContributed()
+		if err != nil {
+			return err
+		}
+		if !attempted {
+			return types.NewErrorWithStatusCode(errors.New("no eligible contributed NovelAI key available"), types.ErrorCodeGetChannelFailed, http.StatusTooManyRequests, types.ErrOptionWithSkipRetry())
+		}
+		return nil
+	case novelaipool.RoutingOfficialFirst:
+		if !isVirtual {
+			offErr := runOfficial()
+			if offErr == nil || c.Writer.Written() || offErr.StatusCode == http.StatusBadRequest {
+				return offErr
+			}
+			err, attempted := runContributed()
+			if attempted {
+				return err
+			}
+			return offErr
+		}
+		err, attempted := runContributed()
+		if !attempted {
+			return types.NewErrorWithStatusCode(errors.New("no eligible contributed NovelAI key available"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		return err
+	default: // contributed_first
+		err, attempted := runContributed()
+		if attempted && err == nil {
+			return nil
+		}
+		if c.Writer.Written() || (err != nil && err.StatusCode == http.StatusBadRequest) {
+			return err
+		}
+		if !isVirtual {
+			return runOfficial()
+		}
+		if err != nil {
+			return err
+		}
+		return types.NewErrorWithStatusCode(errors.New("no eligible contributed NovelAI key available"), types.ErrorCodeGetChannelFailed, http.StatusTooManyRequests, types.ErrOptionWithSkipRetry())
+	}
+}
+
+func rewindNovelAIRequestBody(c *gin.Context) *types.NewAPIError {
+	bodyStorage, bodyErr := common.GetBodyStorage(c)
+	if bodyErr != nil {
+		if common.IsRequestBodyTooLargeError(bodyErr) || errors.Is(bodyErr, common.ErrRequestBodyTooLarge) {
+			return types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+		}
+		return types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if _, seekErr := bodyStorage.Seek(0, io.SeekStart); seekErr != nil {
+		return types.NewErrorWithStatusCode(seekErr, types.ErrorCodeReadRequestBodyFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+	}
+	c.Request.Body = io.NopCloser(bodyStorage)
+	return nil
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {

@@ -71,6 +71,7 @@ import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
+  isNovelAILog,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -381,11 +382,23 @@ function BillingBreakdown(props: {
           ))}
         </>
       )}
-      <DetailRow
-        label={t('Total Cost')}
-        value={formatLogQuota(log.quota)}
-        mono
-      />
+      {(() => {
+        const isNovelAI = isNovelAILog(other, log.group)
+        let rowValue = formatLogQuota(log.quota)
+        if (isNovelAI) {
+          rowValue =
+            other?.billing_source === 'contributed_pool'
+              ? t('Shared pool')
+              : t('Official')
+        }
+        return (
+          <DetailRow
+            label={isNovelAI ? t('Billing source') : t('Total Cost')}
+            value={rowValue}
+            mono
+          />
+        )
+      })()}
     </DetailSection>
   )
 }

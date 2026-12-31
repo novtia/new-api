@@ -402,6 +402,7 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&PublicKeyClaim{},
+		&NovelAIContributedKey{},
 		&GalleryUser{},
 		&GallerySession{},
 		&GalleryExtensionToken{},

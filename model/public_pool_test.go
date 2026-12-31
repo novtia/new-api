@@ -487,16 +487,16 @@ func TestPublicPoolQuotaPercentReservesPrivateShareAndAutoUpdates(t *testing.T) 
 	setupPoolTest(t)
 	pool := Token{
 		UserId:           1,
-		Key:              "pool-nai-" + common.GetRandomString(8),
-		KeyKind:          TokenKeyKindNovelAI,
-		KeyPrefix:        TokenKeyPrefixNovelAI,
-		Group:            "novelai",
-		Name:             "nai-pool",
+		Key:              "pool-llm-" + common.GetRandomString(8),
+		KeyKind:          TokenKeyKindLLM,
+		KeyPrefix:        TokenKeyPrefixLLM,
+		Group:            "default",
+		Name:             "llm-pool",
 		Status:           common.TokenStatusEnabled,
 		ExpiredTime:      -1,
 		RemainQuota:      1_000_000,
 		IsPublicPool:     true,
-		PublicPoolType:   PublicPoolTypeNovelAI,
+		PublicPoolType:   PublicPoolTypeLLM,
 		PoolQuotaPercent: 60,
 	}
 	require.NoError(t, pool.Insert())

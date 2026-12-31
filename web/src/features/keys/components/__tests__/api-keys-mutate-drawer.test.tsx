@@ -430,8 +430,8 @@ describe('API keys mutate drawer user quota query switch', () => {
   })
 })
 
-describe('API keys mutate drawer NovelAI isolation and percentage quota display', () => {
-  test('uses percentage preview and locks group/type for novelai kind keys', async () => {
+describe('API keys mutate drawer NovelAI isolation without USD quota', () => {
+  test('locks group/type and hides USD quota fields for novelai kind keys', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
     const getFixture = apiClient.get
@@ -471,14 +471,36 @@ describe('API keys mutate drawer NovelAI isolation and percentage quota display'
       'NovelAI (nai-)'
     )
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
-
-    expect(getControlByLabel('Quota')).toBeInTheDocument()
-    expect(document.body.textContent).not.toContain('Anlas')
+    expect(
+      screen.queryByRole('switch', { name: 'Unlimited Quota' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Quota \(\$/)).not.toBeInTheDocument()
 
     fireEvent.click(findButton('Advanced Settings', true))
     fireEvent.click(await screen.findByRole('switch', { name: 'Public key' }))
-    expect(document.body.textContent).toContain('100%')
+    expect(
+      screen.getByText('Opus / V5 Rolling Quota (%)')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Anlas Points')).toBeInTheDocument()
+    expect(screen.getByText('Capabilities & Bounds')).toBeInTheDocument()
+    fireEvent.click(
+      screen.getByRole('switch', {
+        name: 'Share all available usage above reserve',
+      })
+    )
+    const shareInput = screen.getByLabelText(
+      'Allocated usage cap (%)'
+    ) as HTMLInputElement
+    changeInput(shareInput, '50')
+    expect(
+      screen.queryByLabelText('Per-visitor daily limit')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Per-visitor daily image limit')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Per-visitor daily request limit')
+    ).toBeInTheDocument()
 
     changeInput(getControlByLabel('Name'), 'nai-pool-key')
     fireEvent.click(findButton('Save changes', true))
@@ -486,6 +508,18 @@ describe('API keys mutate drawer NovelAI isolation and percentage quota display'
     expect(createdPayloads[0]?.key_kind).toBe('novelai')
     expect(createdPayloads[0]?.group).toBe('novelai')
     expect(createdPayloads[0]?.public_pool_type).toBe('novelai')
+    expect(createdPayloads[0]?.unlimited_quota).toBe(true)
+    expect(createdPayloads[0]?.remain_quota).toBe(0)
+    expect(createdPayloads[0]?.daily_cap_quota).toBe(0)
+    expect(createdPayloads[0]?.hourly_cap_quota).toBe(0)
+    expect(createdPayloads[0]?.pool_quota_percent).toBe(50)
+    expect(createdPayloads[0]?.novelai_pool_policy).toMatchObject({
+      share_all_usage: false,
+      allocated_usage_percent: 50,
+      allow_usage_quota: true,
+      allow_anlas: true,
+      allow_v5: true,
+    })
   })
 
   test('disables save and keeps novelai group instead of falling back to default when missing', async () => {

@@ -147,6 +147,7 @@ export interface LogOtherData {
     // Reject / intercept reason (admin only)
     reject_reason?: string
     task_plugin?: TaskPluginInfo
+    novelai_contributed_key_id?: number
   }
   root_info?: {
     task_plugin?: TaskPluginRuntimeInfo
@@ -223,6 +224,7 @@ export interface LogOtherData {
   billing_unit?: 'token' | 'request'
   fixed_price?: number
   image_count?: number
+  image_size?: string
   expr_b64?: string
   matched_tier?: string
   request_rules?: RequestRuleTrace[]

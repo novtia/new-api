@@ -42,6 +42,14 @@ const (
 	ContextKeyChannelMultiKeyIndex     ContextKey = "channel_multi_key_index"
 	ContextKeyChannelKey               ContextKey = "channel_key"
 
+	// ContextKeyNovelAIContributedKeyId identifies the contributed NovelAI key
+	// serving the current attempt so error handling skips official channel
+	// disabling and admin logs record the key ID under admin_info.
+	ContextKeyNovelAIContributedKeyId ContextKey = "novelai_contributed_key_id"
+	// ContextKeyNovelAIVirtualPoolChannel marks a request admitted by the
+	// contributed pool when no official NovelAI channel is selected.
+	ContextKeyNovelAIVirtualPoolChannel ContextKey = "novelai_virtual_pool_channel"
+
 	// ContextKeyUpstreamRequestOrigin is the scheme and host of the last upstream
 	// request, which differs from the base URL for absolute Advanced Custom routes
 	// and for adaptors that build official endpoints themselves.

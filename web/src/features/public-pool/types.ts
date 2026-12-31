@@ -24,10 +24,11 @@ export interface PublicKeyConfig {
   reason?: string
   turnstile_enabled: boolean
   turnstile_site_key: string
-  daily_cap_usd: number
+  daily_cap_usd?: number
   daily_cap_count: number
   daily_cap_images: number
-  pool_available_usd: number
+  pool_available_usd?: number
+  shared_pool_online_keys?: number
 }
 
 export interface RedeemPublicKeyResponse {
@@ -35,7 +36,7 @@ export interface RedeemPublicKeyResponse {
   pool_type: PublicPoolType
   discord_name: string
   existing: boolean
-  daily_cap_usd: number
+  daily_cap_usd?: number
   daily_cap_count: number
   daily_cap_images: number
 }
@@ -43,7 +44,9 @@ export interface RedeemPublicKeyResponse {
 export interface SavedKeyRecord {
   key: string
   name: string
-  capUsd: number
+  capUsd?: number
+  capImages?: number
+  capCount?: number
   expires?: number
   existing?: boolean
   fromSaved: boolean
@@ -53,10 +56,10 @@ export interface SavedKeyRecord {
 export interface PublicPoolUsageInfo {
   is_pool_child: boolean
   pool_type?: string
-  daily_cap_quota: number
-  daily_used_quota: number
-  hourly_cap_quota: number
-  hourly_used_quota: number
+  daily_cap_quota?: number
+  daily_used_quota?: number
+  hourly_cap_quota?: number
+  hourly_used_quota?: number
   reset_at: number
   pool_available: boolean
   daily_cap_count: number
@@ -87,6 +90,7 @@ export interface TokenLogItem {
   completion_tokens?: number
   use_time?: number
   quota?: number
+  other?: string | Record<string, unknown>
 }
 
 export interface EndpointExampleLine {

@@ -36,6 +36,7 @@ import {
 import { ApiKeyPanel } from './components/api-key-panel'
 import { EndpointGuideRail } from './components/endpoint-guide-rail'
 import { PoolHeader } from './components/pool-header'
+import { SharedPoolSection } from './components/shared-pool-section'
 import { TokenLogsSection } from './components/token-logs-section'
 import { UsageReportSection } from './components/usage-report-section'
 import {
@@ -257,7 +258,9 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
             const record: SavedKeyRecord = {
               key: redeemed.key,
               name: redeemed.discord_name || '',
-              capUsd: redeemed.daily_cap_usd || 0,
+              capUsd: poolType === 'llm' ? (redeemed.daily_cap_usd ?? 0) : undefined,
+              capImages: redeemed.daily_cap_images || 0,
+              capCount: redeemed.daily_cap_count || 0,
               existing: redeemed.existing,
               fromSaved: false,
               persisted: false,
@@ -458,9 +461,11 @@ export function PublicPoolPage(props: PublicPoolPageProps) {
               usage={usage}
               queriedAtSec={queriedAtSec}
             />
-            {logs && <TokenLogsSection logs={logs} />}
+            {logs && <TokenLogsSection poolType={poolType} logs={logs} />}
           </div>
         )}
+
+        {poolType === 'novelai' && <SharedPoolSection />}
 
         <footer className='border-border text-muted-foreground flex flex-wrap items-center justify-between gap-4 border-t pt-6 text-xs'>
           <span>

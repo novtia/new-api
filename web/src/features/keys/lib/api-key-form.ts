@@ -19,6 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
+import {
+  getDefaultOfficialNovelAIPolicyValues,
+  getNovelAIPolicySchema,
+} from '@/features/public-pool/lib/contribution-schema'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
@@ -49,6 +53,7 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       pool_hourly_cap_dollars: z.number().optional(),
       pool_daily_cap_count: z.number().int().min(0).optional(),
       pool_daily_cap_images: z.number().int().min(0).optional(),
+      novelai_pool_policy: getNovelAIPolicySchema(t),
       group: z.string().optional(),
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
@@ -89,7 +94,7 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
         }
       }
 
-      if (data.unlimited_quota) {
+      if (data.unlimited_quota || data.key_kind === 'novelai') {
         return
       }
 
@@ -124,6 +129,7 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   is_public_pool: false,
   public_pool_type: 'llm',
   pool_quota_percent: 0,
+  novelai_pool_policy: getDefaultOfficialNovelAIPolicyValues(),
   group: DEFAULT_GROUP,
   auto_groups_mode: 'inherit',
   auto_groups: [],
@@ -168,34 +174,76 @@ export function transformFormDataToPayload(
   data: ApiKeyFormValues
 ): ApiKeyFormData {
   const isNovelAI = data.key_kind === 'novelai'
+  let poolQuotaPercent = data.pool_quota_percent ?? 0
+  if (isNovelAI) {
+    poolQuotaPercent = data.novelai_pool_policy.share_all_usage
+      ? 100
+      : Math.round(data.novelai_pool_policy.allocated_usage_percent)
+  }
   return {
     key_kind: data.key_kind,
     name: data.name,
-    remain_quota: data.unlimited_quota
-      ? 0
-      : parseQuotaFromDollars(data.remain_quota_dollars || 0),
+    remain_quota:
+      isNovelAI || data.unlimited_quota
+        ? 0
+        : parseQuotaFromDollars(data.remain_quota_dollars || 0),
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : -1,
-    unlimited_quota: data.unlimited_quota,
+    unlimited_quota: isNovelAI ? true : data.unlimited_quota,
     model_limits_enabled: data.model_limits.length > 0,
     model_limits: data.model_limits.join(','),
     allow_ips: data.allow_ips || '',
-    allow_user_quota_query: data.allow_user_quota_query,
+    allow_user_quota_query: isNovelAI ? false : data.allow_user_quota_query,
     is_public_pool: data.is_public_pool,
-    // 仅公益密钥携带类型、划拨比例与访客限额；留空（0）表示使用服务端默认值。
+    // 仅公益密钥携带类型、划拨比例与访客限额；NovelAI 彻底不携带美元配额字段。
     ...(data.is_public_pool
       ? {
           public_pool_type: isNovelAI ? 'novelai' : 'llm',
-          pool_quota_percent: data.pool_quota_percent ?? 0,
-          daily_cap_quota: parseQuotaFromDollars(
-            data.pool_daily_cap_dollars || 0
-          ),
-          hourly_cap_quota: parseQuotaFromDollars(
-            data.pool_hourly_cap_dollars || 0
-          ),
+          pool_quota_percent: poolQuotaPercent,
+          daily_cap_quota: isNovelAI
+            ? 0
+            : parseQuotaFromDollars(data.pool_daily_cap_dollars || 0),
+          hourly_cap_quota: isNovelAI
+            ? 0
+            : parseQuotaFromDollars(data.pool_hourly_cap_dollars || 0),
           daily_cap_count: data.pool_daily_cap_count || 0,
           daily_cap_images: data.pool_daily_cap_images || 0,
+          ...(isNovelAI
+            ? {
+                novelai_pool_policy: {
+                  ...data.novelai_pool_policy,
+                  note: data.novelai_pool_policy.note.trim(),
+                  allow_v5: data.novelai_pool_policy.allow_usage_quota
+                    ? data.novelai_pool_policy.allow_v5
+                    : false,
+                  allow_purchased_anlas: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.allow_purchased_anlas
+                    : false,
+                  allocated_anlas: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.allocated_anlas
+                    : 0,
+                  allow_img2img: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.allow_img2img
+                    : false,
+                  allow_references: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.allow_references
+                    : false,
+                  allow_upscale: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.allow_upscale
+                    : false,
+                  allow_encode_vibe: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.allow_encode_vibe
+                    : false,
+                  max_steps: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.max_steps
+                    : Math.min(data.novelai_pool_policy.max_steps, 28),
+                  max_samples: data.novelai_pool_policy.allow_anlas
+                    ? data.novelai_pool_policy.max_samples
+                    : 1,
+                },
+              }
+            : {}),
         }
       : {}),
     group: isNovelAI ? 'novelai' : data.group || '',
@@ -229,28 +277,35 @@ export function transformApiKeyToFormDefaults(
   return {
     key_kind: keyKind,
     name: apiKey.name,
-    remain_quota_dollars: apiKey.unlimited_quota
-      ? 0
-      : quotaUnitsToDollars(apiKey.remain_quota),
+    remain_quota_dollars:
+      isNovelAI || apiKey.unlimited_quota
+        ? 0
+        : quotaUnitsToDollars(apiKey.remain_quota),
     expired_time:
       apiKey.expired_time > 0 ? new Date(apiKey.expired_time * 1000) : null,
-    unlimited_quota: apiKey.unlimited_quota,
+    unlimited_quota: isNovelAI ? true : apiKey.unlimited_quota,
     model_limits: apiKey.model_limits
       ? apiKey.model_limits.split(',').filter(Boolean)
       : [],
     allow_ips: apiKey.allow_ips || '',
-    allow_user_quota_query: !!apiKey.allow_user_quota_query,
+    allow_user_quota_query: isNovelAI ? false : !!apiKey.allow_user_quota_query,
     is_public_pool: !!apiKey.is_public_pool,
     public_pool_type: isNovelAI ? 'novelai' : 'llm',
     pool_quota_percent: apiKey.pool_quota_percent ?? 0,
-    pool_daily_cap_dollars: apiKey.daily_cap_quota
-      ? quotaUnitsToDollars(apiKey.daily_cap_quota)
-      : undefined,
-    pool_hourly_cap_dollars: apiKey.hourly_cap_quota
-      ? quotaUnitsToDollars(apiKey.hourly_cap_quota)
-      : undefined,
+    pool_daily_cap_dollars:
+      !isNovelAI && apiKey.daily_cap_quota
+        ? quotaUnitsToDollars(apiKey.daily_cap_quota)
+        : undefined,
+    pool_hourly_cap_dollars:
+      !isNovelAI && apiKey.hourly_cap_quota
+        ? quotaUnitsToDollars(apiKey.hourly_cap_quota)
+        : undefined,
     pool_daily_cap_count: apiKey.daily_cap_count || undefined,
     pool_daily_cap_images: apiKey.daily_cap_images || undefined,
+    novelai_pool_policy: getDefaultOfficialNovelAIPolicyValues(
+      apiKey.novelai_pool_policy,
+      apiKey.pool_quota_percent
+    ),
     group: isNovelAI ? 'novelai' : apiKey.group || DEFAULT_GROUP,
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,

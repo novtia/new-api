@@ -38,6 +38,13 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/public_key/discord/callback",
 	"POST /api/public_key/unlock",
 	"POST /api/public_key/redeem",
+	"GET /api/novelai/pool/summary",
+	"GET /api/novelai/pool/mine",
+	"POST /api/novelai/pool/contributions",
+	"PATCH /api/novelai/pool/contributions/:id",
+	"POST /api/novelai/pool/contributions/:id/refresh",
+	"POST /api/novelai/pool/contributions/:id/reset-usage",
+	"DELETE /api/novelai/pool/contributions/:id",
 
 	// Anonymous account entry points.
 	"GET /api/verification",
@@ -80,9 +87,11 @@ var accessTokenExemptRoutes = []string{
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
 // channelPermissionRoutes.
 var accessTokenHelperRoutes = map[string]authz.Permission{
-	"GET /api/task_plugin_options":        authz.TaskPluginBind,
-	"GET /api/audit":                      authz.AuditRead,
-	"GET /api/token/novelai/subscription": authz.ChannelRead,
+	"GET /api/task_plugin_options":                           authz.TaskPluginBind,
+	"GET /api/audit":                                         authz.AuditRead,
+	"GET /api/token/novelai/subscription":                    authz.ChannelRead,
+	"GET /api/novelai/pool/admin/contributions":              authz.ChannelRead,
+	"POST /api/novelai/pool/admin/contributions/:id/disable": authz.ChannelWrite,
 }
 
 func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {

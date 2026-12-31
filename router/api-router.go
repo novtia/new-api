@@ -73,6 +73,25 @@ func SetApiRouter(router *gin.Engine) {
 			publicKeyRoute.POST("/claims/:id/ban", middleware.AdminAuth(), middleware.DisableCache(), controller.BanPublicKeyClaim)
 		}
 
+		// NovelAI 共享额度池（复用 Discord 社区会话；管理端路由走 Casbin RBAC 权限）
+		novelaiPoolRoute := apiRouter.Group("/novelai/pool")
+		{
+			novelaiPoolRoute.GET("/summary", controller.GalleryUserAuth(), middleware.DisableCache(), controller.GetNovelAIPoolSummary)
+			novelaiPoolRoute.GET("/mine", controller.GalleryUserAuth(), middleware.DisableCache(), controller.ListMyNovelAIContributions)
+			novelaiPoolAuthed := novelaiPoolRoute.Group("")
+			novelaiPoolAuthed.Use(middleware.SessionCookieOriginGuard(), controller.GalleryUserAuth(), middleware.CriticalRateLimit(), middleware.DisableCache())
+			{
+				novelaiPoolAuthed.POST("/contributions", middleware.TurnstileCheck(), controller.CreateNovelAIContribution)
+				novelaiPoolAuthed.PATCH("/contributions/:id", controller.UpdateNovelAIContribution)
+				novelaiPoolAuthed.POST("/contributions/:id/refresh", controller.RefreshNovelAIContribution)
+				novelaiPoolAuthed.POST("/contributions/:id/reset-usage", controller.ResetNovelAIContributionUsage)
+				novelaiPoolAuthed.DELETE("/contributions/:id", controller.DeleteNovelAIContribution)
+			}
+			novelaiPoolAdmin := novelaiPoolRoute.Group("/admin", middleware.AdminAuth(), middleware.DisableCache())
+			handlePermissionRoute(novelaiPoolAdmin, http.MethodGet, "/contributions", authz.ChannelRead, controller.AdminListNovelAIContributions)
+			handlePermissionRoute(novelaiPoolAdmin, http.MethodPost, "/contributions/:id/disable", authz.ChannelWrite, controller.AdminDisableNovelAIContribution)
+		}
+
 		// 社区图库（公开浏览免登录；上传/私密空间/整理操作使用独立 Discord 社区登录，不与 New API 账号互通）
 		galleryRoute := apiRouter.Group("/gallery")
 		{

@@ -82,10 +82,11 @@ type Token struct {
 	HourlyWindow     int64  `json:"hourly_window" gorm:"bigint;default:0"`
 	PoolFlaggedAt    int64  `json:"pool_flagged_at" gorm:"bigint;default:0"`
 	// 每日请求次数与每日图片张数上限（0 表示不限制），已用量随 DailyResetDay 一起按东八区自然日清零。
-	DailyCapCount   int `json:"daily_cap_count" gorm:"default:0"`
-	DailyUsedCount  int `json:"daily_used_count" gorm:"default:0"`
-	DailyCapImages  int `json:"daily_cap_images" gorm:"default:0"`
-	DailyUsedImages int `json:"daily_used_images" gorm:"default:0"`
+	DailyCapCount     int    `json:"daily_cap_count" gorm:"default:0"`
+	DailyUsedCount    int    `json:"daily_used_count" gorm:"default:0"`
+	DailyCapImages    int    `json:"daily_cap_images" gorm:"default:0"`
+	DailyUsedImages   int    `json:"daily_used_images" gorm:"default:0"`
+	NovelAIPoolPolicy string `json:"novelai_pool_policy,omitempty" gorm:"column:novelai_pool_policy;type:text"`
 	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
 	AllowUserQuotaQuery bool `json:"allow_user_quota_query"`
 }
@@ -435,7 +436,7 @@ func (token *Token) Update() (err error) {
 	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query", "is_public_pool", "public_pool_type", "pool_quota_percent",
-		"daily_cap_quota", "hourly_cap_quota", "daily_cap_count", "daily_cap_images").Updates(token).Error
+		"daily_cap_quota", "hourly_cap_quota", "daily_cap_count", "daily_cap_images", "novelai_pool_policy").Updates(token).Error
 }
 
 func (token *Token) SelectUpdate() (err error) {

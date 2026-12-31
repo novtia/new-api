@@ -784,6 +784,7 @@ export function useCommonLogsColumns(
             <LogCostDisplay
               quota={quota}
               other={other}
+              group={log.group}
               showBillingSource={showBillingSource}
             />
           )

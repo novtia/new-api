@@ -76,7 +76,8 @@ func PickPublicPoolByType(poolType string) (*Token, error) {
 			Where("(key_kind = ? OR key_kind = '' OR key_kind IS NULL)", TokenKeyKindLLM)
 	} else {
 		query = query.Where("public_pool_type = ?", normalized).
-			Where("key_kind = ?", TokenKeyKindNovelAI)
+			Where("key_kind = ?", TokenKeyKindNovelAI).
+			Order("id asc")
 	}
 	if err := query.Find(&pools).Error; err != nil {
 		return nil, err
@@ -86,6 +87,9 @@ func PickPublicPoolByType(poolType string) (*Token, error) {
 	for i := range pools {
 		if !poolParentUsable(&pools[i]) {
 			continue
+		}
+		if normalized == PublicPoolTypeNovelAI {
+			return &pools[i], nil
 		}
 		avail := PublicPoolAvailableQuota(&pools[i])
 		if best == nil || avail > bestAvailable {
@@ -103,11 +107,14 @@ func PickPublicPoolByType(poolType string) (*Token, error) {
 // 同一个 Discord 账号并发领取同一类型时，联合唯一索引保证只有一个事务成功，其余整体回滚。
 func CreatePublicKeyClaim(pool *Token, claim *PublicKeyClaim, key string) (*Token, error) {
 	now := common.GetTimestamp()
-	dailyCap, hourlyCap := EffectivePoolCaps(pool)
 	dailyCount, dailyImages := EffectivePoolCountCaps(pool)
 	poolType := NormalizePublicPoolType(pool.PublicPoolType)
 	if pool.EffectiveKeyKind() != poolType {
 		return nil, ErrNoPublicPool
+	}
+	var dailyCap, hourlyCap int
+	if poolType != PublicPoolTypeNovelAI {
+		dailyCap, hourlyCap = EffectivePoolCaps(pool)
 	}
 	child := &Token{
 		UserId:             pool.UserId,
@@ -406,17 +413,20 @@ func ListPublicKeyClaims(offset, limit int) ([]PublicKeyClaimView, int64, error)
 	for _, c := range claims {
 		v := PublicKeyClaimView{PublicKeyClaim: c}
 		var t Token
-		if err := DB.Select("id", "status", "used_quota", "daily_cap_quota", "daily_used_quota", "daily_reset_day", "pool_flagged_at",
+		if err := DB.Select("id", "status", "key_kind", "public_pool_type", "group", "used_quota", "daily_cap_quota", "daily_used_quota", "daily_reset_day", "pool_flagged_at",
 			"daily_used_count", "daily_used_images").
 			Where("id = ?", c.TokenId).Take(&t).Error; err == nil {
-			info := GetPoolChildInfo(&Token{PoolParentId: 1, DailyCapQuota: t.DailyCapQuota,
-				DailyUsedQuota: t.DailyUsedQuota, DailyResetDay: t.DailyResetDay,
+			isNovelAI := NormalizePublicPoolType(c.PoolType) == PublicPoolTypeNovelAI || isNovelAIToken(&t)
+			info := GetPoolChildInfo(&Token{PoolParentId: 1, KeyKind: t.KeyKind, PublicPoolType: t.PublicPoolType, Group: t.Group,
+				DailyCapQuota: t.DailyCapQuota, DailyUsedQuota: t.DailyUsedQuota, DailyResetDay: t.DailyResetDay,
 				DailyUsedCount: t.DailyUsedCount, DailyUsedImages: t.DailyUsedImages}, time.Now())
-			v.DailyUsedQuota = info.DailyUsedQuota
 			v.DailyUsedCount = info.DailyUsedCount
 			v.DailyUsedImages = info.DailyUsedImages
-			v.DailyCapQuota = t.DailyCapQuota
-			v.UsedQuota = t.UsedQuota
+			if !isNovelAI {
+				v.DailyUsedQuota = info.DailyUsedQuota
+				v.DailyCapQuota = t.DailyCapQuota
+				v.UsedQuota = t.UsedQuota
+			}
 			v.PoolFlaggedAt = t.PoolFlaggedAt
 			v.TokenStatus = t.Status
 		}

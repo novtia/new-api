@@ -42,7 +42,7 @@ func setupNovelAISubscriptionTest(t *testing.T) {
 
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, i18n.Init())
-	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Token{}, &model.PublicKeyClaim{}))
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Token{}, &model.PublicKeyClaim{}, &model.NovelAIContributedKey{}))
 	common.MemoryCacheEnabled = true
 	model.ResetPoolLinkCache()
 

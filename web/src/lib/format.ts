@@ -72,27 +72,6 @@ export function isNovelAIGroup(group?: string | null): boolean {
   return group?.trim().toLowerCase() === NOVELAI_GROUP_NAME
 }
 
-export function formatNovelAIPercent(
-  part: number | null | undefined,
-  total: number | null | undefined,
-  locales?: Intl.LocalesArgument
-): string {
-  if (
-    part == null ||
-    Number.isNaN(part) ||
-    total == null ||
-    Number.isNaN(total) ||
-    total <= 0
-  ) {
-    return '0%'
-  }
-  const pct = Math.min(100, Math.max(0, (part / total) * 100))
-  const formatted = new Intl.NumberFormat(locales, {
-    maximumFractionDigits: 1,
-  }).format(pct)
-  return `${formatted}%`
-}
-
 // ============================================================================
 // Quota Formatting (500,000 units = $1)
 // ============================================================================

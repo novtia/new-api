@@ -89,6 +89,9 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	if common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
 		other.SetAdmin("local_count_tokens", true)
 	}
+	if contributedKeyID := common.GetContextKeyInt(ctx, constant.ContextKeyNovelAIContributedKeyId); contributedKeyID > 0 {
+		other.SetAdmin("novelai_contributed_key_id", contributedKeyID)
+	}
 
 	AppendChannelAffinityAdminInfo(ctx, other)
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {

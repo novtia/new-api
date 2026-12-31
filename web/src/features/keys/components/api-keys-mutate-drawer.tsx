@@ -69,16 +69,16 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { NovelAIPoolPolicyFields } from '@/features/public-pool/components/novelai-pool-policy-fields'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
-import { toIntlLocale } from '@/i18n/languages'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import {
   formatQuotaWithCurrency,
   getCurrencyDisplay,
   getCurrencyLabel,
 } from '@/lib/currency'
-import { formatNovelAIPercent, parseQuotaFromDollars } from '@/lib/format'
+import { parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -119,8 +119,7 @@ export function ApiKeysMutateDrawer({
   onOpenChange,
   currentRow,
 }: ApiKeyMutateDrawerProps) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { t } = useTranslation()
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
   const { triggerRefresh, activeKind, onKeyKindChange } = useApiKeys()
@@ -422,20 +421,14 @@ export function ApiKeysMutateDrawer({
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
-  let quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
+  const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
   let quotaPlaceholder = t('Enter quota in {{currency}}', {
     currency: currencyLabel,
   })
   let quotaDescription = t('Enter the quota amount in {{currency}}', {
     currency: currencyLabel,
   })
-  if (isNovelAI) {
-    quotaLabel = t('Quota')
-    quotaPlaceholder = t('Enter quota limit')
-    quotaDescription = t(
-      'NovelAI keys show quota as a percentage; public keys do not consume points.'
-    )
-  } else if (tokensOnly) {
+  if (tokensOnly) {
     quotaPlaceholder = t('Enter quota in tokens')
     quotaDescription = t('Enter the quota amount in tokens')
   }
@@ -452,10 +445,7 @@ export function ApiKeysMutateDrawer({
     ? 0
     : Math.max(0, parseQuotaFromDollars(remainQuotaDollars || 0))
   const previewTotalQuota = previewRemainQuota + Math.max(0, currentUsedQuota)
-  const formatPreviewQuota = (quota: number) =>
-    isNovelAI
-      ? formatNovelAIPercent(quota, previewTotalQuota, locale)
-      : formatQuotaWithCurrency(quota)
+  const formatPreviewQuota = (quota: number) => formatQuotaWithCurrency(quota)
   const previewBounded = poolQuotaPercent > 0 && poolQuotaPercent < 100
   const previewBudgetQuota = previewBounded
     ? Math.floor((previewTotalQuota * poolQuotaPercent) / 100)
@@ -477,6 +467,11 @@ export function ApiKeysMutateDrawer({
     if (value === 'novelai') {
       form.setValue('group', 'novelai', { shouldDirty: true })
       form.setValue('public_pool_type', 'novelai', { shouldDirty: true })
+      form.setValue('unlimited_quota', true, { shouldDirty: true })
+      form.setValue('remain_quota_dollars', 0, { shouldDirty: true })
+      form.setValue('pool_daily_cap_dollars', undefined, { shouldDirty: true })
+      form.setValue('pool_hourly_cap_dollars', undefined, { shouldDirty: true })
+      form.setValue('allow_user_quota_query', false, { shouldDirty: true })
       form.setValue('auto_groups', [], { shouldDirty: true })
       form.setValue('auto_groups_mode', 'inherit', { shouldDirty: true })
       form.setValue('cross_group_retry', false, { shouldDirty: true })
@@ -782,12 +777,25 @@ export function ApiKeysMutateDrawer({
 
             <SideDrawerSection>
               <SideDrawerSectionHeader
-                title={t('Quota Settings')}
-                description={t('Set quota amount and limits')}
+                title={isNovelAI ? t('Limits') : t('Quota Settings')}
+                description={
+                  isNovelAI
+                    ? t(
+                        'NovelAI keys do not use currency quota billing and follow upstream Opus / Anlas.'
+                      )
+                    : t('Set quota amount and limits')
+                }
                 icon={<WalletCards className='size-4' />}
                 iconTone='success'
               />
-              {!unlimitedQuota && (
+              {isNovelAI && !isPublicPool ? (
+                <p className='text-muted-foreground rounded-md border px-3 py-2 text-xs'>
+                  {t(
+                    'NovelAI balances are tracked upstream via Opus percentage and Anlas points, never in USD.'
+                  )}
+                </p>
+              ) : null}
+              {!isNovelAI && !unlimitedQuota && (
                 <FormField
                   control={form.control}
                   name='remain_quota_dollars'
@@ -814,28 +822,30 @@ export function ApiKeysMutateDrawer({
                 />
               )}
 
-              <FormField
-                control={form.control}
-                name='unlimited_quota'
-                render={({ field }) => (
-                  <FormItem className={sideDrawerSwitchItemClassName()}>
-                    <div className='flex flex-col gap-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Unlimited Quota')}
-                      </FormLabel>
-                      <FormDescription className='text-xs'>
-                        {t('Enable unlimited quota for this API key')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
+              {!isNovelAI && (
+                <FormField
+                  control={form.control}
+                  name='unlimited_quota'
+                  render={({ field }) => (
+                    <FormItem className={sideDrawerSwitchItemClassName()}>
+                      <div className='flex flex-col gap-0.5'>
+                        <FormLabel className='text-sm'>
+                          {t('Unlimited Quota')}
+                        </FormLabel>
+                        <FormDescription className='text-xs'>
+                          {t('Enable unlimited quota for this API key')}
+                        </FormDescription>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              )}
 
               {isPublicPool && (
                 <>
@@ -867,142 +877,163 @@ export function ApiKeysMutateDrawer({
                           </SelectContent>
                         </Select>
                         <FormDescription>
-                          {t(
-                            'Locked to match this API key kind (/balance/llm or /balance/novelai).'
-                          )}
+                          {isNovelAI
+                            ? t('Locked to the NovelAI image pool (/novelai).')
+                            : t('Locked to the LLM public pool (/balance/llm).')}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}
                   />
-                  <FormField
-                    control={form.control}
-                    name='pool_quota_percent'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Public quota share (%)')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            min={0}
-                            max={100}
-                            step={1}
-                            placeholder='100'
-                            value={field.value ?? 0}
-                            onChange={(e) => {
-                              const parsed = Number.parseInt(e.target.value, 10)
-                              const clamped = Number.isNaN(parsed)
-                                ? 0
-                                : Math.min(100, Math.max(0, parsed))
-                              field.onChange(clamped)
-                            }}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Percentage of total quota (remaining + used) allocated to the public pool; the rest stays reserved and unused by visitors. 0 or 100 shares the full key. Raising total quota updates the allocation automatically.'
-                          )}
-                        </FormDescription>
-                        {!unlimitedQuota && (
-                          <div className='bg-muted/40 text-muted-foreground mt-1 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-xs'>
-                            <span>
-                              {t('Total quota')}:{' '}
-                              <span className='text-foreground font-medium'>
-                                {formatPreviewQuota(previewTotalQuota)}
-                              </span>
-                            </span>
-                            <span>
-                              {t('Public allocation')}:{' '}
-                              <span className='text-foreground font-medium'>
-                                {formatPreviewQuota(previewBudgetQuota)}
-                              </span>
-                            </span>
-                            <span>
-                              {t('Public used')}:{' '}
-                              <span className='text-foreground font-medium'>
-                                {formatPreviewQuota(currentPoolUsedQuota)}
-                              </span>
-                            </span>
-                            <span>
-                              {t('Public available')}:{' '}
-                              <span className='text-foreground font-medium'>
-                                {formatPreviewQuota(previewPoolAvailableQuota)}
-                              </span>
-                            </span>
-                            <span className='col-span-2'>
-                              {t('Reserved (not for public)')}:{' '}
-                              <span className='text-foreground font-medium'>
-                                {formatPreviewQuota(previewReservedQuota)}
-                              </span>
-                            </span>
-                          </div>
+                  {isNovelAI ? (
+                    <div className='bg-background/60 space-y-4 rounded-md border p-3'>
+                      <NovelAIPoolPolicyFields
+                        namePrefix='novelai_pool_policy.'
+                        showDailyPoolCaps={false}
+                        showInListLabel={t('Visible')}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <FormField
+                        control={form.control}
+                        name='pool_quota_percent'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Public quota share (%)')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                type='number'
+                                min={0}
+                                max={100}
+                                step={1}
+                                placeholder='100'
+                                value={field.value ?? 0}
+                                onChange={(e) => {
+                                  const parsed = Number.parseInt(
+                                    e.target.value,
+                                    10
+                                  )
+                                  const clamped = Number.isNaN(parsed)
+                                    ? 0
+                                    : Math.min(100, Math.max(0, parsed))
+                                  field.onChange(clamped)
+                                }}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Percentage of total quota (remaining + used) allocated to the public pool; the rest stays reserved and unused by visitors. 0 or 100 shares the full key. Raising total quota updates the allocation automatically.'
+                              )}
+                            </FormDescription>
+                            {!unlimitedQuota && (
+                              <div className='bg-muted/40 text-muted-foreground mt-1 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-xs'>
+                                <span>
+                                  {t('Total quota')}:{' '}
+                                  <span className='text-foreground font-medium'>
+                                    {formatPreviewQuota(previewTotalQuota)}
+                                  </span>
+                                </span>
+                                <span>
+                                  {t('Public allocation')}:{' '}
+                                  <span className='text-foreground font-medium'>
+                                    {formatPreviewQuota(previewBudgetQuota)}
+                                  </span>
+                                </span>
+                                <span>
+                                  {t('Public used')}:{' '}
+                                  <span className='text-foreground font-medium'>
+                                    {formatPreviewQuota(currentPoolUsedQuota)}
+                                  </span>
+                                </span>
+                                <span>
+                                  {t('Public available')}:{' '}
+                                  <span className='text-foreground font-medium'>
+                                    {formatPreviewQuota(
+                                      previewPoolAvailableQuota
+                                    )}
+                                  </span>
+                                </span>
+                                <span className='col-span-2'>
+                                  {t('Reserved (not for public)')}:{' '}
+                                  <span className='text-foreground font-medium'>
+                                    {formatPreviewQuota(previewReservedQuota)}
+                                  </span>
+                                </span>
+                              </div>
+                            )}
+                            <FormMessage />
+                          </FormItem>
                         )}
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name='pool_daily_cap_dollars'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Per-visitor daily limit')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            min={0}
-                            step={tokensOnly ? 1 : 0.01}
-                            placeholder={t('Default')}
-                            value={field.value ?? ''}
-                            onChange={(e) =>
-                              field.onChange(
-                                e.target.value === ''
-                                  ? undefined
-                                  : Number.parseFloat(e.target.value) || 0
-                              )
-                            }
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Most each visitor key may use per day (resets at 00:00 UTC+8). Leave empty to use the default.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name='pool_hourly_cap_dollars'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Per-visitor hourly limit')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            min={0}
-                            step={tokensOnly ? 1 : 0.01}
-                            placeholder={t('Default')}
-                            value={field.value ?? ''}
-                            onChange={(e) =>
-                              field.onChange(
-                                e.target.value === ''
-                                  ? undefined
-                                  : Number.parseFloat(e.target.value) || 0
-                              )
-                            }
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Most each visitor key may use per hour, to stop quick drains. Leave empty to use 40% of the daily limit. Changes apply to existing visitor keys immediately.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+                      />
+                      <FormField
+                        control={form.control}
+                        name='pool_daily_cap_dollars'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>
+                              {t('Per-visitor daily limit')}
+                            </FormLabel>
+                            <FormControl>
+                              <Input
+                                type='number'
+                                min={0}
+                                step={tokensOnly ? 1 : 0.01}
+                                placeholder={t('Default')}
+                                value={field.value ?? ''}
+                                onChange={(e) =>
+                                  field.onChange(
+                                    e.target.value === ''
+                                      ? undefined
+                                      : Number.parseFloat(e.target.value) || 0
+                                  )
+                                }
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Most each visitor key may use per day (resets at 00:00 UTC+8). Leave empty to use the default.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name='pool_hourly_cap_dollars'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>
+                              {t('Per-visitor hourly limit')}
+                            </FormLabel>
+                            <FormControl>
+                              <Input
+                                type='number'
+                                min={0}
+                                step={tokensOnly ? 1 : 0.01}
+                                placeholder={t('Default')}
+                                value={field.value ?? ''}
+                                onChange={(e) =>
+                                  field.onChange(
+                                    e.target.value === ''
+                                      ? undefined
+                                      : Number.parseFloat(e.target.value) || 0
+                                  )
+                                }
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Most each visitor key may use per hour, to stop quick drains. Leave empty to use 40% of the daily limit. Changes apply to existing visitor keys immediately.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </>
+                  )}
                   <FormField
                     control={form.control}
                     name='pool_daily_cap_count'
@@ -1147,30 +1178,32 @@ export function ApiKeysMutateDrawer({
                       )}
                     />
 
-                    <FormField
-                      control={form.control}
-                      name='allow_user_quota_query'
-                      render={({ field }) => (
-                        <FormItem className={sideDrawerSwitchItemClassName()}>
-                          <div className='flex flex-col gap-0.5'>
-                            <FormLabel className='text-sm'>
-                              {t('Allow querying user quota')}
-                            </FormLabel>
-                            <FormDescription className='text-xs'>
-                              {t(
-                                "When enabled, this API key can be used to check your account's remaining and used quota."
-                              )}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
+                    {!isNovelAI && (
+                      <FormField
+                        control={form.control}
+                        name='allow_user_quota_query'
+                        render={({ field }) => (
+                          <FormItem className={sideDrawerSwitchItemClassName()}>
+                            <div className='flex flex-col gap-0.5'>
+                              <FormLabel className='text-sm'>
+                                {t('Allow querying user quota')}
+                              </FormLabel>
+                              <FormDescription className='text-xs'>
+                                {t(
+                                  "When enabled, this API key can be used to check your account's remaining and used quota."
+                                )}
+                              </FormDescription>
+                            </div>
+                            <FormControl>
+                              <Switch
+                                checked={field.value}
+                                onCheckedChange={field.onChange}
+                              />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                    )}
 
                     <FormField
                       control={form.control}
@@ -1182,9 +1215,13 @@ export function ApiKeysMutateDrawer({
                               {t('Public key')}
                             </FormLabel>
                             <FormDescription className='text-xs'>
-                              {t(
-                                'Visitors can claim their own capped keys from this key on the public balance page. Their usage is charged to this key. Requires a quota limit; administrators only.'
-                              )}
+                              {isNovelAI
+                                ? t(
+                                    'Visitors can claim their own daily-capped NovelAI keys on /novelai. Limits are controlled by daily image/request counts and upstream Opus / Anlas; administrators only.'
+                                  )
+                                : t(
+                                    'Visitors can claim their own capped keys from this key on the public balance page. Their usage is charged to this key. Requires a quota limit; administrators only.'
+                                  )}
                             </FormDescription>
                           </div>
                           <FormControl>

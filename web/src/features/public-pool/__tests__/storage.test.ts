@@ -30,21 +30,24 @@ describe('public pool storage', () => {
     window.localStorage.clear()
   })
 
-  it('persists and loads a valid key record per pool type', () => {
+  it('persists and loads a valid key record per pool type without USD caps for novelai', () => {
     const expires = savePoolKey('novelai', {
-      key: 'sk-novelai-test',
+      key: 'nai-test',
       name: 'alice',
-      capUsd: 5,
+      capImages: 20,
+      capCount: 50,
     })
 
     expect(expires).toBeGreaterThan(Date.now() + SAVED_KEY_TTL_MS - 5000)
     expect(loadSavedPoolKey('novelai')).toMatchObject({
-      key: 'sk-novelai-test',
+      key: 'nai-test',
       name: 'alice',
-      capUsd: 5,
+      capImages: 20,
+      capCount: 50,
       fromSaved: true,
       persisted: true,
     })
+    expect(loadSavedPoolKey('novelai')?.capUsd).toBeUndefined()
     expect(loadSavedPoolKey('llm')).toBeNull()
   })
 

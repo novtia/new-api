@@ -29,6 +29,97 @@ type novelAILimits struct {
 // within free-tier resolution bounds.
 const defaultNovelAIPublicMaxPixels = 832 * 1216
 
+// NovelAIPoolBounds carries the union ceiling advertised by active contributed
+// keys so public-pool ingress validation admits requests those keys allow.
+type NovelAIPoolBounds struct {
+	Active          bool
+	MaxPixels       int
+	MaxSteps        int
+	MaxSamples      int
+	AllowUpscale    bool
+	AllowEncodeVibe bool
+	AllowImg2Img    bool
+}
+
+var novelAIPoolBoundsProvider func() NovelAIPoolBounds
+
+// SetNovelAIPoolBoundsProvider registers the contributed-pool bounds callback
+// without introducing an import cycle between relay/helper and service/novelai_pool.
+func SetNovelAIPoolBoundsProvider(fn func() NovelAIPoolBounds) {
+	novelAIPoolBoundsProvider = fn
+}
+
+// NovelAIPublicOfficialMaxPixels returns the pixel ceiling enforced on the
+// official NovelAI public-pool channel fallback.
+func NovelAIPublicOfficialMaxPixels() int {
+	publicMax := common.GetEnvOrDefault("NOVELAI_PUBLIC_POOL_MAX_PIXELS", defaultNovelAIPublicMaxPixels)
+	if publicMax <= 0 {
+		return defaultNovelAIPublicMaxPixels
+	}
+	return publicMax
+}
+
+func hasDuplicateNovelAIJSONKeys(body []byte) bool {
+	type frame struct {
+		isObject     bool
+		expectingKey bool
+		seen         map[string]struct{}
+	}
+	stack := make([]frame, 0, 8)
+	n := len(body)
+	for i := 0; i < n; {
+		switch body[i] {
+		case ' ', '\t', '\r', '\n', ':':
+			i++
+		case '{':
+			stack = append(stack, frame{isObject: true, expectingKey: true, seen: make(map[string]struct{})})
+			i++
+		case '[':
+			stack = append(stack, frame{isObject: false})
+			i++
+		case '}', ']':
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			i++
+		case ',':
+			if len(stack) > 0 && stack[len(stack)-1].isObject {
+				stack[len(stack)-1].expectingKey = true
+			}
+			i++
+		case '"':
+			start := i
+			i++
+			for i < n {
+				if body[i] == '\\' {
+					i += 2
+					continue
+				}
+				if body[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			if len(stack) > 0 && stack[len(stack)-1].isObject && stack[len(stack)-1].expectingKey {
+				var decoded string
+				if err := common.Unmarshal(body[start:i], &decoded); err != nil {
+					decoded = string(body[start+1 : i-1])
+				}
+				top := &stack[len(stack)-1]
+				if _, dup := top.seen[decoded]; dup {
+					return true
+				}
+				top.seen[decoded] = struct{}{}
+				top.expectingKey = false
+			}
+		default:
+			i++
+		}
+	}
+	return false
+}
+
 func loadNovelAILimits() novelAILimits {
 	limits := novelAILimits{
 		maxPixels:  common.GetEnvOrDefault("NOVELAI_MAX_PIXELS", 2048*2048),
@@ -36,7 +127,7 @@ func loadNovelAILimits() novelAILimits {
 		maxSamples: min(common.GetEnvOrDefault("NOVELAI_MAX_SAMPLES", 4), dto.MaxImageN),
 	}
 	for action := range strings.SplitSeq(common.GetEnvOrDefaultString("NOVELAI_ALLOWED_ACTIONS", "generate,img2img,infill"), ",") {
-		limits.actions = append(limits.actions, strings.TrimSpace(action))
+		limits.actions = append(limits.actions, strings.ToLower(strings.TrimSpace(action)))
 	}
 	return limits
 }
@@ -57,6 +148,13 @@ func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
 	}
 	if !gjson.ValidBytes(body) {
 		return nil, errors.New("request body is not valid JSON")
+	}
+	if hasDuplicateNovelAIJSONKeys(body) {
+		return nil, errors.New("duplicate JSON keys are not allowed")
+	}
+	isPublicPool := common.GetContextKeyBool(c, constant.ContextKeyTokenIsPublicPool)
+	if isPublicPool && gjson.GetBytes(body, "n").Exists() {
+		return nil, errors.New("top-level n is not allowed on NovelAI requests")
 	}
 
 	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
@@ -104,14 +202,18 @@ func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
 	}
 
 	limits := loadNovelAILimits()
-	isPublicPool := common.GetContextKeyBool(c, constant.ContextKeyTokenIsPublicPool)
 	if isPublicPool {
-		publicMax := common.GetEnvOrDefault("NOVELAI_PUBLIC_POOL_MAX_PIXELS", defaultNovelAIPublicMaxPixels)
+		publicMax := NovelAIPublicOfficialMaxPixels()
+		if novelAIPoolBoundsProvider != nil {
+			if bounds := novelAIPoolBoundsProvider(); bounds.Active && bounds.MaxPixels > publicMax {
+				publicMax = bounds.MaxPixels
+			}
+		}
 		if publicMax > 0 && publicMax < limits.maxPixels {
 			limits.maxPixels = publicMax
 		}
 	}
-	action := strings.TrimSpace(gjson.GetBytes(body, "action").String())
+	action := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "action").String()))
 	if action == "" {
 		action = "generate"
 	}
@@ -120,7 +222,7 @@ func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
 	}
 
 	width, height := parameters.Get("width"), parameters.Get("height")
-	if !width.Exists() || !height.Exists() || float64(width.Int()) != width.Float() || float64(height.Int()) != height.Float() {
+	if !width.Exists() || !height.Exists() || width.Type != gjson.Number || height.Type != gjson.Number || float64(width.Int()) != width.Float() || float64(height.Int()) != height.Float() {
 		return nil, errors.New("parameters.width and parameters.height must be integers")
 	}
 	if width.Int() <= 0 || height.Int() <= 0 || width.Int() > 1<<16 || height.Int() > 1<<16 || width.Int()*height.Int() > int64(limits.maxPixels) {
@@ -130,12 +232,17 @@ func GetAndValidateNovelAIRequest(c *gin.Context) (*dto.ImageRequest, error) {
 		return nil, fmt.Errorf("image area must not exceed %d pixels", limits.maxPixels)
 	}
 
-	if steps := parameters.Get("steps"); steps.Exists() && (steps.Int() < 1 || steps.Int() > int64(limits.maxSteps)) {
-		return nil, fmt.Errorf("parameters.steps must be between 1 and %d", limits.maxSteps)
+	if steps := parameters.Get("steps"); steps.Exists() && steps.Type != gjson.Null {
+		if steps.Type != gjson.Number || float64(steps.Int()) != steps.Float() || steps.Int() < 1 || steps.Int() > int64(limits.maxSteps) {
+			return nil, fmt.Errorf("parameters.steps must be between 1 and %d", limits.maxSteps)
+		}
 	}
 
 	samples := int64(1)
-	if node := parameters.Get("n_samples"); node.Exists() {
+	if node := parameters.Get("n_samples"); node.Exists() && node.Type != gjson.Null {
+		if node.Type != gjson.Number {
+			return nil, errors.New("parameters.n_samples must be an integer")
+		}
 		samples = node.Int()
 		if float64(samples) != node.Float() {
 			return nil, errors.New("parameters.n_samples must be an integer")

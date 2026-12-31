@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	novelaipool "github.com/QuantumNous/new-api/service/novelai_pool"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -48,8 +49,9 @@ type tokenRequest struct {
 	DailyCapQuota  *int `json:"daily_cap_quota"`
 	HourlyCapQuota *int `json:"hourly_cap_quota"`
 	// 公益密钥下每位访客的每日请求次数/图片张数上限（0 表示不限制）；未传表示保持原值。
-	DailyCapCount  *int `json:"daily_cap_count"`
-	DailyCapImages *int `json:"daily_cap_images"`
+	DailyCapCount          *int                     `json:"daily_cap_count"`
+	DailyCapImages         *int                     `json:"daily_cap_images"`
+	NovelAIPoolPolicyInput *novelaipool.PolicyInput `json:"novelai_pool_policy"`
 }
 
 const maxPoolCountCap = 1000000
@@ -70,29 +72,63 @@ func applyPoolLimits(c *gin.Context, target *model.Token, request *tokenRequest)
 		common.ApiErrorMsg(c, "Public key type must match the API key kind")
 		return false
 	}
-	if request.PoolQuotaPercent != nil {
-		if *request.PoolQuotaPercent < 0 || *request.PoolQuotaPercent > 100 {
-			common.ApiErrorMsg(c, "Public quota share must be between 0 and 100")
+	isNovelAI := target.EffectiveKeyKind() == model.TokenKeyKindNovelAI
+	if isNovelAI {
+		if (request.DailyCapQuota != nil && *request.DailyCapQuota != 0) ||
+			(request.HourlyCapQuota != nil && *request.HourlyCapQuota != 0) {
+			common.ApiErrorMsg(c, "NovelAI keys do not use currency quota limits")
 			return false
 		}
-		target.PoolQuotaPercent = *request.PoolQuotaPercent
-	}
-	maxQuota := maxTokenQuota()
-	for _, field := range []struct {
-		value *int
-		dest  *int
-	}{
-		{request.DailyCapQuota, &target.DailyCapQuota},
-		{request.HourlyCapQuota, &target.HourlyCapQuota},
-	} {
-		if field.value == nil {
-			continue
+		policy := model.ParseNovelAIPoolPolicy(target)
+		if request.NovelAIPoolPolicyInput != nil {
+			updatedPolicy, err := novelaipool.ApplyOfficialPolicyInput(policy, *request.NovelAIPoolPolicyInput)
+			if err != nil {
+				common.ApiErrorMsg(c, err.Error())
+				return false
+			}
+			policy = updatedPolicy
+		} else if request.PoolQuotaPercent != nil {
+			if *request.PoolQuotaPercent <= 0 || *request.PoolQuotaPercent >= 100 {
+				policy.ShareAllUsage = true
+				policy.AllocatedUsagePercent = 100
+			} else {
+				policy.ShareAllUsage = false
+				policy.AllocatedUsagePercent = float64(*request.PoolQuotaPercent)
+			}
 		}
-		if *field.value < 0 || *field.value > maxQuota {
-			common.ApiErrorMsg(c, "Visitor limit is out of range")
+		encoded, err := model.MarshalNovelAIPoolPolicy(policy)
+		if err != nil {
+			common.ApiErrorMsg(c, "Failed to encode NovelAI pool policy")
 			return false
 		}
-		*field.dest = *field.value
+		target.NovelAIPoolPolicy = encoded
+		if policy.ShareAllUsage {
+			target.PoolQuotaPercent = 100
+		} else {
+			target.PoolQuotaPercent = common.QuotaRound(policy.AllocatedUsagePercent)
+		}
+		target.UnlimitedQuota = true
+		target.RemainQuota = 0
+		target.DailyCapQuota = 0
+		target.HourlyCapQuota = 0
+	} else {
+		maxQuota := maxTokenQuota()
+		for _, field := range []struct {
+			value *int
+			dest  *int
+		}{
+			{request.DailyCapQuota, &target.DailyCapQuota},
+			{request.HourlyCapQuota, &target.HourlyCapQuota},
+		} {
+			if field.value == nil {
+				continue
+			}
+			if *field.value < 0 || *field.value > maxQuota {
+				common.ApiErrorMsg(c, "Visitor limit is out of range")
+				return false
+			}
+			*field.dest = *field.value
+		}
 	}
 	for _, field := range []struct {
 		value *int
@@ -113,8 +149,8 @@ func applyPoolLimits(c *gin.Context, target *model.Token, request *tokenRequest)
 	return true
 }
 
-// validatePublicPoolToggle 校验“设为公益密钥”的请求：仅管理员、访客 Key 不能作为公益密钥、公益密钥必须有额度上限。
-func validatePublicPoolToggle(c *gin.Context, target *model.Token, unlimited bool) bool {
+// validatePublicPoolToggle 校验“设为公益密钥”的请求：仅管理员、访客 Key 不能作为公益密钥、LLM 公益密钥必须有额度上限。
+func validatePublicPoolToggle(c *gin.Context, target *model.Token, unlimited, isNovelAI bool) bool {
 	if c.GetInt("role") < common.RoleAdminUser {
 		common.ApiErrorMsg(c, "Only administrators can mark a key as public")
 		return false
@@ -123,7 +159,7 @@ func validatePublicPoolToggle(c *gin.Context, target *model.Token, unlimited boo
 		common.ApiErrorMsg(c, "A key claimed from a public pool cannot itself be a public key")
 		return false
 	}
-	if unlimited {
+	if !isNovelAI && unlimited {
 		common.ApiErrorMsg(c, "A public key must have a quota limit; unlimited keys cannot be shared")
 		return false
 	}
@@ -394,6 +430,36 @@ func GetTokenUsage(c *gin.Context) {
 		expiredAt = 0
 	}
 
+	if token.EffectiveKeyKind() == model.TokenKeyKindNovelAI {
+		data := gin.H{
+			"object":               "token_usage",
+			"name":                 token.Name,
+			"key_kind":             model.TokenKeyKindNovelAI,
+			"key_prefix":           token.EffectiveKeyPrefix(),
+			"model_limits":         token.GetModelLimitsMap(),
+			"model_limits_enabled": token.ModelLimitsEnabled,
+			"expires_at":           expiredAt,
+		}
+		if info, ok := model.GetPoolChildInfoByID(token.Id, time.Now()); ok {
+			data["public_pool"] = gin.H{
+				"is_pool_child":     info.IsPoolChild,
+				"pool_type":         model.PublicPoolTypeNovelAI,
+				"reset_at":          info.ResetAt,
+				"pool_available":    info.PoolAvailable,
+				"daily_cap_count":   info.DailyCapCount,
+				"daily_used_count":  info.DailyUsedCount,
+				"daily_cap_images":  info.DailyCapImages,
+				"daily_used_images": info.DailyUsedImages,
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"message": "",
+			"data":    data,
+		})
+		return
+	}
+
 	data := gin.H{
 		"object":               "token_usage",
 		"name":                 token.Name,
@@ -450,18 +516,6 @@ func AddToken(c *gin.Context) {
 	}
 	params := tokenAuditParams(c)
 	params["name"] = token.Name
-	// 非无限额度时，检查额度值是否超出有效范围
-	if !token.UnlimitedQuota {
-		if token.RemainQuota < 0 {
-			common.ApiErrorT(c, "Quota value cannot be negative")
-			return
-		}
-		maxQuotaValue := maxTokenQuota()
-		if token.RemainQuota > maxQuotaValue {
-			common.ApiErrorT(c, "Quota value exceeds valid range, maximum is {{max}}", map[string]any{"max": logger.FormatQuota(maxQuotaValue)})
-			return
-		}
-	}
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
 	count, err := model.CountUserTokens(c.GetInt("id"))
@@ -498,6 +552,13 @@ func AddToken(c *gin.Context) {
 	token.KeyKind = keyKind
 	token.KeyPrefix = model.DefaultKeyPrefixForKind(keyKind)
 	if keyKind == model.TokenKeyKindNovelAI {
+		// NovelAI keys are completely decoupled from USD quota billing.
+		if !token.UnlimitedQuota && token.RemainQuota != 0 {
+			common.ApiErrorMsg(c, "NovelAI keys do not use currency quota limits")
+			return
+		}
+		token.UnlimitedQuota = true
+		token.RemainQuota = 0
 		if trimmedGroup == "" {
 			trimmedGroup = model.TokenKeyKindNovelAI
 		} else if !isNovelAIGroup {
@@ -508,6 +569,18 @@ func AddToken(c *gin.Context) {
 		token.CrossGroupRetry = false
 		_ = token.SetAutoGroups(nil)
 	} else {
+		// 非无限额度时，检查额度值是否超出有效范围
+		if !token.UnlimitedQuota {
+			if token.RemainQuota < 0 {
+				common.ApiErrorT(c, "Quota value cannot be negative")
+				return
+			}
+			maxQuotaValue := maxTokenQuota()
+			if token.RemainQuota > maxQuotaValue {
+				common.ApiErrorT(c, "Quota value exceeds valid range, maximum is {{max}}", map[string]any{"max": logger.FormatQuota(maxQuotaValue)})
+				return
+			}
+		}
 		if isNovelAIGroup {
 			common.ApiErrorMsg(c, "LLM keys cannot use the novelai group")
 			return
@@ -548,7 +621,7 @@ func AddToken(c *gin.Context) {
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
 	if request.IsPublicPool != nil && *request.IsPublicPool {
-		if !validatePublicPoolToggle(c, nil, cleanToken.UnlimitedQuota) {
+		if !validatePublicPoolToggle(c, nil, cleanToken.UnlimitedQuota, cleanToken.KeyKind == model.TokenKeyKindNovelAI) {
 			return
 		}
 		cleanToken.IsPublicPool = true
@@ -610,17 +683,6 @@ func UpdateToken(c *gin.Context) {
 		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
-	if !token.UnlimitedQuota {
-		if token.RemainQuota < 0 {
-			common.ApiErrorT(c, "Quota value cannot be negative")
-			return
-		}
-		maxQuotaValue := maxTokenQuota()
-		if token.RemainQuota > maxQuotaValue {
-			common.ApiErrorT(c, "Quota value exceeds valid range, maximum is {{max}}", map[string]any{"max": logger.FormatQuota(maxQuotaValue)})
-			return
-		}
-	}
 	cleanToken, err := model.GetTokenByIds(token.Id, userId)
 	if err != nil {
 		common.ApiError(c, err)
@@ -628,6 +690,7 @@ func UpdateToken(c *gin.Context) {
 	}
 	params["name"] = cleanToken.Name
 	existingKind := cleanToken.EffectiveKeyKind()
+	isNovelAI := existingKind == model.TokenKeyKindNovelAI
 	params["key_kind"] = existingKind
 	if request.KeyKind != nil && strings.TrimSpace(*request.KeyKind) != "" {
 		requestedKind, ok := model.ParseTokenKeyKind(*request.KeyKind)
@@ -640,13 +703,28 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
+	if !isNovelAI && !token.UnlimitedQuota && statusOnly == "" {
+		if token.RemainQuota < 0 {
+			common.ApiErrorT(c, "Quota value cannot be negative")
+			return
+		}
+		maxQuotaValue := maxTokenQuota()
+		if token.RemainQuota > maxQuotaValue {
+			common.ApiErrorT(c, "Quota value exceeds valid range, maximum is {{max}}", map[string]any{"max": logger.FormatQuota(maxQuotaValue)})
+			return
+		}
+	}
+	if isNovelAI && statusOnly == "" && !token.UnlimitedQuota && token.RemainQuota != 0 {
+		common.ApiErrorMsg(c, "NovelAI keys do not use currency quota limits")
+		return
+	}
 	previous := *cleanToken
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
 			return
 		}
-		if cleanToken.Status == common.TokenStatusExhausted && cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
+		if !isNovelAI && cleanToken.Status == common.TokenStatusExhausted && cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
 			common.ApiErrorT(c, "Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
 			return
 		}
@@ -657,8 +735,15 @@ func UpdateToken(c *gin.Context) {
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
-		cleanToken.UnlimitedQuota = token.UnlimitedQuota
+		if isNovelAI {
+			cleanToken.RemainQuota = 0
+			cleanToken.UnlimitedQuota = true
+			cleanToken.DailyCapQuota = 0
+			cleanToken.HourlyCapQuota = 0
+		} else {
+			cleanToken.RemainQuota = token.RemainQuota
+			cleanToken.UnlimitedQuota = token.UnlimitedQuota
+		}
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
 		cleanToken.AllowIps = token.AllowIps
@@ -666,7 +751,7 @@ func UpdateToken(c *gin.Context) {
 			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
 		}
 		if request.IsPublicPool != nil && *request.IsPublicPool != cleanToken.IsPublicPool {
-			if *request.IsPublicPool && !validatePublicPoolToggle(c, cleanToken, cleanToken.UnlimitedQuota) {
+			if *request.IsPublicPool && !validatePublicPoolToggle(c, cleanToken, cleanToken.UnlimitedQuota, isNovelAI) {
 				return
 			}
 			if !*request.IsPublicPool && c.GetInt("role") < common.RoleAdminUser {
@@ -675,12 +760,12 @@ func UpdateToken(c *gin.Context) {
 			}
 			cleanToken.IsPublicPool = *request.IsPublicPool
 		}
-		if cleanToken.IsPublicPool && cleanToken.UnlimitedQuota {
+		if cleanToken.IsPublicPool && !isNovelAI && cleanToken.UnlimitedQuota {
 			common.ApiErrorMsg(c, "A public key must have a quota limit; unlimited keys cannot be shared")
 			return
 		}
 		if cleanToken.IsPublicPool {
-			if c.GetInt("role") < common.RoleAdminUser && (request.PublicPoolType != nil || request.PoolQuotaPercent != nil || request.DailyCapQuota != nil || request.HourlyCapQuota != nil || request.DailyCapCount != nil || request.DailyCapImages != nil) {
+			if c.GetInt("role") < common.RoleAdminUser && (request.PublicPoolType != nil || request.PoolQuotaPercent != nil || request.DailyCapQuota != nil || request.HourlyCapQuota != nil || request.DailyCapCount != nil || request.DailyCapImages != nil || request.NovelAIPoolPolicyInput != nil) {
 				common.ApiErrorMsg(c, "Only administrators can change public key limits")
 				return
 			}

@@ -27,6 +27,8 @@ interface StoredKeyPayload {
   key?: unknown
   name?: unknown
   cap?: unknown
+  capImages?: unknown
+  capCount?: unknown
   expires?: unknown
 }
 
@@ -53,7 +55,14 @@ export function loadSavedPoolKey(
       return {
         key: parsed.key,
         name: typeof parsed.name === 'string' ? parsed.name : '',
-        capUsd: typeof parsed.cap === 'number' ? parsed.cap : 0,
+        capUsd:
+          poolType === 'llm' && typeof parsed.cap === 'number'
+            ? parsed.cap
+            : undefined,
+        capImages:
+          typeof parsed.capImages === 'number' ? parsed.capImages : undefined,
+        capCount:
+          typeof parsed.capCount === 'number' ? parsed.capCount : undefined,
         expires: parsed.expires,
         fromSaved: true,
         persisted: true,
@@ -70,19 +79,25 @@ export function loadSavedPoolKey(
 
 export function savePoolKey(
   poolType: PublicPoolType,
-  record: Pick<SavedKeyRecord, 'key' | 'name' | 'capUsd'>
+  record: Pick<SavedKeyRecord, 'key' | 'name' | 'capUsd' | 'capImages' | 'capCount'>
 ): number {
   const expires = Date.now() + SAVED_KEY_TTL_MS
   if (typeof window === 'undefined') return expires
   try {
+    const payload: Record<string, unknown> = {
+      key: record.key,
+      name: record.name,
+      expires,
+    }
+    if (poolType === 'llm') {
+      payload.cap = record.capUsd ?? 0
+    } else {
+      payload.capImages = record.capImages ?? 0
+      payload.capCount = record.capCount ?? 0
+    }
     window.localStorage.setItem(
       getSavedKeyStorageKey(poolType),
-      JSON.stringify({
-        key: record.key,
-        name: record.name,
-        cap: record.capUsd,
-        expires,
-      })
+      JSON.stringify(payload)
     )
   } catch {
     /* ignore quota/private-mode errors */

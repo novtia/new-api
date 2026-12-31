@@ -62,6 +62,7 @@ export const apiKeySchema = z.object({
   hourly_cap_quota: z.number().optional(),
   daily_cap_count: z.number().optional(),
   daily_cap_images: z.number().optional(),
+  novelai_pool_policy: z.string().optional(),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -136,6 +137,7 @@ export interface ApiKeyFormData {
   hourly_cap_quota?: number
   daily_cap_count?: number
   daily_cap_images?: number
+  novelai_pool_policy?: Record<string, unknown>
   group: string
   auto_groups: string[]
   cross_group_retry: boolean

@@ -220,7 +220,7 @@ export function ApiKeysTable(props: { kind?: TokenKeyKind }) {
   const { t } = useTranslation()
   const { refreshTrigger } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
+  const columns = useApiKeysColumns(now, kind)
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {

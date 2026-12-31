@@ -29,10 +29,16 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatLogQuota, formatNumber, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import {
+  formatModelName,
+  isNovelAILog,
+  logTokenName,
+  parseLogOther,
+} from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -62,7 +68,7 @@ export function CommonLogMobileCard<TData>(props: {
   log: UsageLog
   cells: Map<string, Cell<TData, unknown>>
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const context = useUsageLogsContext()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
@@ -76,6 +82,21 @@ export function CommonLogMobileCard<TData>(props: {
     other?.user_group_ratio != null && other.user_group_ratio !== -1
       ? other.user_group_ratio
       : other?.group_ratio
+  const isNovelAI = isNovelAILog(other, group)
+  let costLabel = t('Cost')
+  let costValue = formatLogQuota(log.quota)
+  if (isNovelAI) {
+    costLabel = t('Images')
+    costValue =
+      other?.image_count && other.image_count > 0
+        ? t('{{count}} img', {
+            count: formatNumber(
+              other.image_count,
+              toIntlLocale(i18n.resolvedLanguage || i18n.language)
+            ),
+          })
+        : t('Opus / Anlas')
+  }
   const fields: Record<FieldName, LogField> = {
     model: {
       label: t('Model'),
@@ -83,8 +104,8 @@ export function CommonLogMobileCard<TData>(props: {
       visible: displayable && props.cells.has('model_name') && !!model.name,
     },
     cost: {
-      label: t('Cost'),
-      value: formatLogQuota(log.quota),
+      label: costLabel,
+      value: costValue,
       visible: displayable && props.cells.has('quota'),
     },
     time: {

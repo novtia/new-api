@@ -19,10 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
+import { StatusBadge } from '@/components/status-badge'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
-import { formatNovelAIPercent } from '@/lib/format'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -41,10 +42,37 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { meta: currency } = getCurrencyDisplay()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const isNovelAI = props.apiKey.key_kind === 'novelai'
-  let quotaUnit: string
+
   if (isNovelAI) {
-    quotaUnit = '%'
-  } else if (currency.kind === 'tokens') {
+    const capImages = props.apiKey.daily_cap_images ?? 0
+    const capCount = props.apiKey.daily_cap_count ?? 0
+    const parts: string[] = []
+    if (capImages > 0) {
+      parts.push(
+        t('{{count}} img/day', { count: formatNumber(capImages, locale) })
+      )
+    }
+    if (capCount > 0) {
+      parts.push(
+        t('{{count}} req/day', { count: formatNumber(capCount, locale) })
+      )
+    }
+    const label =
+      parts.length > 0 ? parts.join(' · ') : t('Upstream Opus / Anlas')
+    const badgeVariant = props.apiKey.is_public_pool ? 'success' : 'neutral'
+    return (
+      <span className='inline-flex min-w-0 items-center'>
+        <StatusBadge
+          label={label}
+          variant={parts.length > 0 ? badgeVariant : 'neutral'}
+          copyable={false}
+        />
+      </span>
+    )
+  }
+
+  let quotaUnit: string
+  if (currency.kind === 'tokens') {
     quotaUnit = t('Tokens')
   } else {
     quotaUnit = currency.symbol
@@ -56,18 +84,11 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const percentage = hasProgress
     ? Math.min(100, Math.max(0, (remaining / total) * 100))
     : 0
-  const usedPercentage = hasProgress ? Math.max(0, 100 - percentage) : 0
-  const formattedUsed = isNovelAI
-    ? formatNovelAIPercent(usedPercentage, 100, locale)
-    : formatQuotaWithCurrency(used, { showSymbol: false })
-  const formattedRemaining = isNovelAI
-    ? formatNovelAIPercent(percentage, 100, locale)
-    : formatQuotaWithCurrency(remaining, {
-        showSymbol: false,
-      })
-  const formattedTotal = isNovelAI
-    ? '100%'
-    : formatQuotaWithCurrency(total, { showSymbol: false })
+  const formattedUsed = formatQuotaWithCurrency(used, { showSymbol: false })
+  const formattedRemaining = formatQuotaWithCurrency(remaining, {
+    showSymbol: false,
+  })
+  const formattedTotal = formatQuotaWithCurrency(total, { showSymbol: false })
   const formattedPercentage = new Intl.NumberFormat(locale, {
     maximumFractionDigits: 1,
   }).format(percentage)
@@ -93,10 +114,10 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
     details.push({ label: t('Remaining'), value: formattedRemaining })
   }
   details.push({ label: t('Used amount'), value: formattedUsed })
-  if (!props.apiKey.unlimited_quota && !isNovelAI) {
+  if (!props.apiKey.unlimited_quota) {
     details.push({ label: t('Current total quota'), value: formattedTotal })
   }
-  if (hasProgress && !isNovelAI) {
+  if (hasProgress) {
     details.push({
       label: t('Remaining percentage'),
       value: `${formattedPercentage}%`,
@@ -107,16 +128,8 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
     'Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.'
   )
   if (props.apiKey.unlimited_quota) {
-    quotaDescription = isNovelAI
-      ? t(
-          'This API key has no quota limit. Upstream Opus / Anlas balance is shown in the card above.'
-        )
-      : t(
-          'This API key has no quota limit. Requests still require available wallet or subscription quota.'
-        )
-  } else if (isNovelAI) {
     quotaDescription = t(
-      'This percentage reflects only this API key quota. Check the card above for live upstream Opus / Anlas balance.'
+      'This API key has no quota limit. Requests still require available wallet or subscription quota.'
     )
   }
 

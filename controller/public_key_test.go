@@ -428,10 +428,11 @@ func TestValidatePublicPoolToggle(t *testing.T) {
 		return c
 	}
 
-	assert.False(t, validatePublicPoolToggle(ctxWithRole(common.RoleCommonUser), nil, false), "ordinary users cannot create public keys")
-	assert.True(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), nil, false))
-	assert.False(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), nil, true), "unlimited keys cannot be public")
-	assert.False(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), &model.Token{PoolParentId: 5}, false), "claimed keys cannot be public pools")
+	assert.False(t, validatePublicPoolToggle(ctxWithRole(common.RoleCommonUser), nil, false, false), "ordinary users cannot create public keys")
+	assert.True(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), nil, false, false))
+	assert.False(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), nil, true, false), "unlimited LLM keys cannot be public")
+	assert.True(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), nil, true, true), "novelai public keys are always unlimited")
+	assert.False(t, validatePublicPoolToggle(ctxWithRole(common.RoleAdminUser), &model.Token{PoolParentId: 5}, false, false), "claimed keys cannot be public pools")
 }
 
 func TestBalanceUnlockRequiresTurnstile(t *testing.T) {

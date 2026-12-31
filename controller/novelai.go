@@ -20,6 +20,7 @@ import (
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	novelaipool "github.com/QuantumNous/new-api/service/novelai_pool"
 
 	"github.com/gin-gonic/gin"
 )
@@ -54,6 +55,7 @@ type NovelAIUpstreamSubscriptionItem struct {
 	PurchasedTrainingSteps *int     `json:"purchased_training_steps"`
 	OpusPercent            *int     `json:"opus_percent"`
 	UsagePercent           *float64 `json:"usage_percent"`
+	PurchasedUsagePercent  *float64 `json:"purchased_usage_percent"`
 	IsNegative             *bool    `json:"is_negative"`
 	Error                  string   `json:"error"`
 }
@@ -75,6 +77,22 @@ type novelAIUpstreamSubscriptionPayload struct {
 // NovelAISubscription relays NovelAI's GET /user/subscription to an eligible
 // NovelAI channel and returns the upstream subscription/Anlas/Opus JSON verbatim.
 func NovelAISubscription(c *gin.Context) {
+	if common.GetContextKeyBool(c, constant.ContextKeyTokenIsPublicPool) {
+		mode := novelaipool.RoutingMode()
+		if mode != novelaipool.RoutingDisabled {
+			agg, err := novelaipool.BuildSubscriptionAggregate()
+			if err != nil {
+				writeNovelAIError(c, http.StatusServiceUnavailable, "shared pool subscription unavailable")
+				return
+			}
+			online, _ := agg["online_keys"].(int)
+			if mode == novelaipool.RoutingContributedOnly || online > 0 {
+				c.Header("Cache-Control", "no-store")
+				c.JSON(http.StatusOK, agg)
+				return
+			}
+		}
+	}
 	candidates, errStatus, errMsg := resolveNovelAISubscriptionChannels(c)
 	if errStatus != 0 {
 		writeNovelAIError(c, errStatus, errMsg)
@@ -488,6 +506,7 @@ func applyNovelAISubscriptionAttempt(item *NovelAIUpstreamSubscriptionItem, atte
 	}
 	if payload.Usage != nil {
 		item.UsagePercent = payload.Usage.Percent
+		item.PurchasedUsagePercent = payload.Usage.PurchasedPercent
 		item.IsNegative = payload.Usage.IsNegative
 	}
 	if item.UsagePercent != nil {
